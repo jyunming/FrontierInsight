@@ -1,0 +1,15 @@
+V = View(64, 40, yaw=-12, pitch=14, look=(0, 0, 8), at=(28, 16))
+CAPTION = "A cart carries three crates and is pulled to the right."
+SAYS = {"crate": 3, "F": "cart right"}
+WORDS = {"cart": "A cart carries three crates", "crate": "A cart carries three crates", "F": "A pull F acts on the cart to the right"}
+
+
+def scene(P):
+    P.block((-20, -8, 2), (20, 8, 10), P.material("wood"), name="cart", edge="#8A6A45")
+    for x in (-12, 0, 12):
+        P.box((x - 4, -4, 10), (x + 4, 4, 18), P.solid("#CD8C7C"), name="crate", edge="#9A4636")
+
+
+def page(p):
+    p.labels([("cart", "cart")], x=12, side="left", y=(2, 6))
+    p.arrow("cart", way="right", kind="force", text="*F*", at="rim", length=10)

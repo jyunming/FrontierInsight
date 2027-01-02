@@ -122,6 +122,7 @@ def fake_finders(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("generation._html_pdf.find_html_browser", lambda *a, **k: ("edge", "/e/edge"))
     monkeypatch.setattr("generation._marp.find_marp", lambda *a, **k: "/m/marp")
     monkeypatch.setattr("generation._office_pdf.find_libreoffice", lambda *a, **k: "/l/soffice")
+    monkeypatch.setattr("core.drawing.find.blender_status", lambda *a, **k: ((Path("/b/blender"), "5.3.0"), ""))
 
 
 def test_the_quick_doctor_does_not_import_the_engine(tmp_path: Path) -> None:

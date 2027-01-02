@@ -34,35 +34,120 @@ def _absent_how(names: list[str]) -> str:
             "records of the run hold no value for: a part not done, not a wrong number")
 
 
+#: How long the write step waits for the picture of the thing studied (seconds).
+PICTURE_WAIT_S = 300.0
+
+
 class AnalyzeStageMixin:
     """Methods of :class:`core.engine.Engine`; see the module docstring."""
 
-    async def _draw_setup_schematic(self, state: QuestState) -> None:
-        """The studied system's schematic (``core/setup_schematic.py``), drawn before the analysis is shown any figure
-        number when ``output.system_schematic`` is on: a model lays it out through the step ``setup_schematic`` (and reads
-        it as an image through ``setup_schematic.score``), so the person's provider settings for those steps choose the
-        model; the drawing script runs in the quest's own interpreter. Off: nothing is drawn and no model is called.
-        Never raises."""
+    async def _draw_picture(self, state: QuestState, basis: tuple[dict[str, str], str] | None) -> None:
+        """The picture of the thing studied (``core/setup_schematic.py``), when ``output.system_schematic`` is on. The person's
+        provider settings choose who draws it (the step ``setup_schematic``) and who reads it (``setup_schematic.read``).
+        ``basis``: what it is made from (:meth:`_picture_basis`), ``None`` when that could not be read. A failed call, a used-up limit too, ends the drawing and never the study. Raises nothing but its own cancelling."""
         from core.provider import image_part
 
         from . import setup_schematic as _setup_schematic
 
-        async def chat(prompt: str) -> str:
-            return await self._chat(prompt, node=_setup_schematic.NODE)
+        async def ask(prompt: str, picture: bytes | None) -> str:
+            content: Any = prompt if picture is None else [image_part(picture), {"type": "text", "text": prompt}]
+            return await self._chat_messages([{"role": "user", "content": content}], node=_setup_schematic.READ_NODE,
+                                             temperature=0.0, tolerated=True)
 
-        async def chat_image(prompt: str, png: bytes) -> str:
-            return await self._chat_messages(
-                [{"role": "user", "content": [{"type": "text", "text": prompt}, image_part(png)]}],  # type: ignore[list-item]
-                node=_setup_schematic.SCORE_NODE, temperature=0.0)
+        try:
+            on = bool(getattr(self.config.output, "system_schematic", False))
+            await _setup_schematic.draw_quietly(
+                self.quest_root, on=on, ask=ask, prompts=self._prompts, log=self._log, texts=basis[0] if basis else None,
+                runner=_setup_schematic.drawer(self.config, self._agent_mode()) if on else None,
+                hindered=basis[1] if basis else _setup_schematic.hindrance(self.config, self.quest_root, state.get("figures")) if on else "",
+                began=lambda: self._progress("Drawing a picture of the thing studied beside the study's own work"))
+        except Exception as exc:  # noqa: BLE001 -- the settings could not be read: no picture, and the study goes on
+            self._log.warning("[figure 1] the picture of the thing studied could not be made (%r)", exc)
 
-        async def run(argv: list[str]) -> tuple[int, str, str]:
-            # FI's host, not the study's code: no house style, no figure recorder, no secrets
-            return await self._run_in_env(argv, timeout_s=_setup_schematic.RUN_TIMEOUT_S, env=dict(scrub_secrets()))
+    def _picture_basis(self, state: QuestState, planned: bool) -> tuple[dict[str, str], str]:
+        """What the picture is made from: the texts of the study as its plan stands now (the plan's own protocol while that is not
+        frozen), and why there is to be no picture (``""``: nothing is against it)."""
+        from . import setup_schematic as _setup_schematic
 
-        await _setup_schematic.draw_quietly(
-            self.quest_root, on=bool(getattr(self.config.output, "system_schematic", False)),
-            run_figures=state.get("figures"), chat=chat, chat_image=chat_image, run=run, prompts=self._prompts,
-            log=self._log)
+        protocol = None if _frozen.load(self.quest_root) is not None else self._draft_protocol(state)
+        return (_setup_schematic.texts_of(self.quest_root, protocol),
+                _setup_schematic.hindrance(self.config, self.quest_root, state.get("figures"), planned=planned))
+
+    async def _picture_outdated(self, state: QuestState) -> bool:
+        """Whether the outcome the picture has was made from something else than the study holds now. Raises nothing."""
+        from . import setup_schematic as _setup_schematic
+
+        try:
+            texts, hindered = await asyncio.to_thread(self._picture_basis, state, False)
+            return _setup_schematic.outdated(self.quest_root, texts, self._prompts, hindered)
+        except Exception as exc:  # noqa: BLE001 -- what it rests on cannot be read: the outcome there is stays
+            self._log.info("[figure 1] what the picture of the thing studied rests on could not be read (%r)", exc)
+            return False
+
+    async def _start_picture(self, state: QuestState, *, planned: bool = False) -> None:
+        """Start the picture of the thing studied (:meth:`_draw_picture`) beside the steps that follow. It rests on the plan alone,
+        so it starts as soon as the plan is settled (``planned``), before the code is written; once the plan is frozen and again
+        at the analysis it is started anew only when its text has changed since. An outcome that text already has is kept
+        without a call. The write step waits for it (:meth:`_finish_picture`). It goes on beside the runs: what it renders
+        stands still while FI times them (``core/study_runs.py``). Where there is to be none (``hindrance``) only that is written
+        down. Raises nothing but its own cancelling."""
+        from . import setup_schematic as _setup_schematic
+
+        basis = None
+        if getattr(self.config.output, "system_schematic", False):
+            if planned and self._step() is not None:
+                return  # a study run one step at a time gets none; the folder that shows Figure 1 says so
+            try:
+                basis = await asyncio.to_thread(self._picture_basis, state, planned)
+            except Exception as exc:  # noqa: BLE001 -- at the analysis the drawing reads it again and says what is wrong
+                if planned:
+                    self._log.info("[figure 1] the picture of the thing studied is not started before the run (%r)", exc)
+                    return
+        elif planned or not (Path(self.quest_root) / ".fi" / _setup_schematic.RECORD).exists():
+            return  # not asked for, and no earlier one to take away
+        task, rests_on = self.__dict__.get("_picture_task"), basis and (_setup_schematic.rests_on(basis[0]), basis[1])
+        if task is not None and not task.done():
+            if rests_on == self.__dict__.get("_picture_of"):
+                return
+            await self._stop_picture()
+        if basis and basis[1]:                           # there is to be none: that is written down, and nothing starts
+            await self._draw_picture(state, basis)
+            return
+        self.__dict__["_picture_of"] = rests_on
+        self.__dict__["_picture_task"] = asyncio.create_task(self._draw_picture(state, basis))
+
+    async def _finish_picture(self) -> None:
+        """Wait for the picture, at most :data:`PICTURE_WAIT_S` and never into the time a commissioned study needs to write its
+        paper. Not ready by then, it is stopped and the chart of the set-up stays."""
+        from . import setup_schematic as _setup_schematic
+        from .run_checks import WRITING_RESERVE_S
+
+        task = self.__dict__.get("_picture_task")
+        if task is None:
+            return
+        if not task.done():
+            left = self._study_left_s()
+            wait = PICTURE_WAIT_S if left is None else min(PICTURE_WAIT_S, max(0.0, left - WRITING_RESERVE_S))
+            if wait and getattr(self.config.output, "system_schematic", False):
+                self._progress(f"Waiting for the picture of Figure 1, at most {max(1, round(wait / 60))} min")
+            await asyncio.wait({task}, timeout=wait)
+        late = not task.done()
+        await self._stop_picture()
+        if late:
+            await asyncio.to_thread(_setup_schematic.settle_quietly, self.quest_root, _setup_schematic.LATE, log=self._log)
+
+    async def _stop_picture(self) -> None:
+        """Stop the picture when it is still being made, and wait until every program it started is gone. What it has so far is
+        kept: the next start goes on with it while the study's text is the same."""
+        task = self.__dict__.get("_picture_task")
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        await asyncio.wait({task})
+        self.__dict__.pop("_picture_task", None)  # only now: a run cancelled while it waits here waits again as it ends
+        if not task.cancelled() and task.exception() is not None:
+            self._log.warning("[figure 1] the picture of the thing studied could not be made (%r)", task.exception())
 
     async def _node_analyze(self, state: QuestState) -> QuestState:
         self._log.info("[analyze] interpreting results")
@@ -72,8 +157,8 @@ class AnalyzeStageMixin:
         # in a worker thread, so the other quests of a fleet go on while matplotlib loads and draws
         import asyncio as _asyncio
 
-        await self._draw_setup_schematic(state)  # the studied system's schematic, when the config asks for it: Figure 1
         await _asyncio.to_thread(_setup_flow.draw_quietly, self.quest_root, state.get("figures"), self._log)
+        await self._start_picture(state)  # the picture of the thing studied, unless it was made beside the run already
         await self._refresh_code_project(
             state, list(state.get("deps") or []),
             "changes since the code was last recorded (the project files FI keeps, or your own edits)",

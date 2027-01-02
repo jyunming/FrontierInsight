@@ -461,6 +461,15 @@ def _no_error(entry: dict[str, Any] | None) -> bool:
     return entry is not None and (entry.get("how") == "no_interval" or entry.get("how") is None and bool(entry.get("unrecorded")))
 
 
+def _why_missing(rec: Any, metrics: list[str]) -> str:
+    """Why the record gives a table nothing for ``metrics``: FI left them out of the results, or there is no number."""
+    gone = [m for m in metrics if m in rec.left_out]
+    none = [m for m in metrics if m not in gone]
+    said = ([f"FI left {', '.join(gone)} out of the results ({'; '.join(dict.fromkeys(rec.left_out[m].strip().rstrip('.') for m in gone))})"]
+            if gone else [])
+    return "; ".join([*said, *([f"the study's record holds no number for {', '.join(none)}"] if none else [])])
+
+
 def _no_number(rec: Any, metrics: list[str]) -> str:
     """Why a table has no number to show: none is recorded, or the recorded ones have no error to pick the largest by."""
     if any(_no_error(g) for m in metrics for g in (rec.extremes().get(m) or {}).get("groups", {}).values()):
@@ -1021,15 +1030,15 @@ def _made(rec: Any, protocol: Any) -> tuple[list[tuple[dict[str, Any], str]], li
                 continue
             held = [m for m in shows if m in rec.metrics() and m not in rec.left_out]
             if held and held != shows:
-                wrong.append(f"the table of {', '.join(shows)}: the study's record holds no number for "
-                             f"{', '.join(m for m in shows if m not in held)}, left out of it")
+                wrong.append(f"the table of {', '.join(shows)}: {_why_missing(rec, [m for m in shows if m not in held])}, "
+                             "left out of it")
             try:
                 text = _built(rec, table, held, protocol) if held else ""
             except _Several as e:
                 wrong.append(f"the table of {', '.join(shows)}: {e}")
                 continue
             if not text:
-                wrong.append(f"the table of {', '.join(shows)}: {_no_number(rec, held)}")
+                wrong.append(f"the table of {', '.join(shows)}: {_no_number(rec, held) if held else _why_missing(rec, shows)}")
                 continue
             seen.update(held)
             numbers = None if table["columns"] == RESULTS else _numbers_of(rec, table, held[0])

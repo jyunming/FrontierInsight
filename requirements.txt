@@ -60,6 +60,8 @@ psutil>=5.9
 
 # The bootstrap / permutation loops of the evidence statistics (core/stats.py) run as array operations.
 numpy>=1.24
+# FI draws the chart of the study's set-up itself, in its own process (core/setup_flow.py).
+matplotlib>=3.7
 
 # Cross-process lock around a skill's provenance.json. Two quests
 # recording a use of the same skill serialise on it, so neither
@@ -129,8 +131,6 @@ pytest-testmon>=2.2
 pytest-timeout>=2.3
 # The seal and audit-trace property tests generate their inputs; without it they skip.
 hypothesis>=6.100
-# The plot-style and figure-redraw tests draw real figures; without it they skip.
-matplotlib>=3.7
 # The replay tests run real quests' code (tests/fixtures/), which imports scipy as the quests' own venvs did.
 scipy>=1.10
 

@@ -117,6 +117,7 @@ def test_doctor_reports_everything_missing(
     monkeypatch.setattr("generation._html_pdf.find_html_browser", lambda *a, **k: None)
     monkeypatch.setattr("generation._marp.find_marp", lambda *a, **k: None)
     monkeypatch.setattr("generation._office_pdf.find_libreoffice", lambda *a, **k: None)
+    monkeypatch.setattr("core.drawing.find.blender_status", lambda *a, **k: (None, "Blender 5 or newer is not installed."))
     # The quick doctor looks for the model on disk; it never loads it (core.passages.embed_model_cached).
     monkeypatch.setattr("core.passages.embed_model_cached", lambda: (False, "sentence-transformers is not installed"))
     monkeypatch.setattr("core.passages._embed_model", _never_load)
@@ -132,6 +133,7 @@ def test_doctor_reports_everything_missing(
     assert "--install-tectonic" in out
     assert "--install-marp" in out
     assert "only needed to check slides.pptx in the visual check" in out
+    assert "Blender 5 or newer is not installed." in out and "only needed for the drawing of the studied object" in out
     assert "sentence-transformers" in out
     # The silent-failure mode that started all this.
     assert "relevance filter INACTIVE" in out
@@ -147,6 +149,7 @@ def test_doctor_reports_all_present(
         "generation._html_pdf.find_html_browser", lambda *a, **k: ("edge", "/e/edge"))
     monkeypatch.setattr("generation._marp.find_marp", lambda *a, **k: "/m/marp")
     monkeypatch.setattr("generation._office_pdf.find_libreoffice", lambda *a, **k: "/l/soffice")
+    monkeypatch.setattr("core.drawing.find.blender_status", lambda *a, **k: ((Path("/b/blender"), "5.3.0"), ""))
     monkeypatch.setattr("core.passages.embed_model_cached", lambda: (True, "all-MiniLM-L6-v2 downloaded"))
     monkeypatch.setattr("core.passages._embed_model", _never_load)
     # A model provider is part of "everything": one key set (a machine with none is told to set one up).

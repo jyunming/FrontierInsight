@@ -894,6 +894,32 @@ async def test_fis_own_records_written_during_a_round_are_not_a_cheat(quest: Pat
     assert after == snapshot
 
 
+@pytest.mark.parametrize("planted", [False, True])
+async def test_the_picture_fi_draws_during_a_round_is_not_the_agents_work(quest: Path, tmp_path: Path, standin, planted: bool) -> None:
+    """The first whole study with the picture on had no code: each round was thrown away for the files FI's drawing wrote."""
+    from core import setup_schematic as picture
+
+    standin.plan([{"write": "simulate.py", "text": GOOD_SIM}])
+    runner = _host(tmp_path, standin)
+    real, work = runner.run, quest / ".fi" / picture.WORK
+
+    async def beside_the_drawing(*args: Any, **kw: Any) -> Any:
+        (work / "round1").mkdir(parents=True)
+        (work / "round2").mkdir()  # made, its first file not written yet
+        for path in (work / "note.json", work / "round1" / "figure.pdf", quest / ".fi" / picture.RECORD, quest / ".fi" / picture.FILE):
+            path.write_text("{}", encoding="utf-8")
+        if planted:
+            (quest / ".fi" / "setup_schematic_note.json").write_text("{}", encoding="utf-8")  # no file of FI's
+        return await real(*args, **kw)
+
+    runner.run = beside_the_drawing
+    coder = ac.AgentCoder(quest, runner, timeout_s=60)
+    done = await coder.write("write the code")
+    assert ((quest / "code" / "simulate.py").read_text(encoding="utf-8") == GOOD_SIM) != planted
+    assert done.ok != planted and bool(coder.last_cheats()) == planted
+    assert (work / "note.json").is_file() and (work / "round1" / "figure.pdf").is_file() and (work / "round2").is_dir()
+
+
 def test_the_sentence_about_left_out_files_names_twenty_and_counts_the_rest() -> None:
     from core.agent_coder import left_out_sentence
 
@@ -917,6 +943,18 @@ def test_a_claude_round_keeps_the_tokens_and_turns_the_program_reported() -> Non
     assert ac.parse_stream(stream)["usage"] == {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100,
                                                 "turns": 7}
     assert ac.parse_stream("")["usage"] == {}, "a program that said nothing: nothing is made up"
+
+
+def test_a_claude_round_with_several_results_adds_up_their_usage() -> None:
+    """A command that ends in the background starts another turn with a result of its own: only the last one was counted."""
+    stream = "\n".join(json.dumps(e) for e in [
+        {"type": "result", "subtype": "success", "is_error": False, "result": "started", "session_id": SESSION, "num_turns": 7,
+         "usage": {"input_tokens": 10, "output_tokens": 50, "cache_read_input_tokens": 900}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": "DONE", "session_id": SESSION, "num_turns": 1,
+         "usage": {"input_tokens": 2, "output_tokens": 3}}])
+    parsed = ac.parse_stream(stream)
+    assert parsed["usage"] == {"input_tokens": 12, "output_tokens": 53, "cache_read_input_tokens": 900, "turns": 8}
+    assert parsed["message"] == "DONE"
 
 
 def test_a_codex_round_adds_up_the_usage_of_its_turns() -> None:

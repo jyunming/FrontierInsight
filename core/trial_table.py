@@ -29,7 +29,6 @@ from core import frame_table as _frame_table
 from core import in_run as _in_run
 from core import optimise_search as _optimise_search
 from core import stats as _stats
-from core.result_checks import left_out_by_record as _left_out_by_record
 
 #: The table goes into the writer's evidence only up to this many rows; a longer one stays in its file.
 WRITER_MAX_ROWS = 200
@@ -52,7 +51,9 @@ def _record(quest_root: Path) -> list[dict[str, Any]]:
     cells = data.get("cells") if isinstance(data, dict) else None
     if not isinstance(cells, list):
         return []
-    gone = set(_left_out_by_record(quest_root))  # the one source of what FI left out (core/result_checks.py)
+    from core.result_checks import left_out_by_record  # here: that module reads the tables, which read this one
+
+    gone = set(left_out_by_record(quest_root))  # the one source of what FI left out (core/result_checks.py)
     out = [c for c in cells if isinstance(c, dict) and isinstance(c.get("metrics"), dict)]
     from . import trial_checks as _checks
 

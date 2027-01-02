@@ -183,3 +183,9 @@ web/server.py, vscode-frontier-insight/src/extension.ts.
 The first node asks nothing and makes no model call: the commission's `method` and `title` set the study mode and name. Updated [[pauses|Pauses]] and [[study-types|Study types]]; the setup interview is no longer described.
 
 Sources: core/commission.py, core/config.py, core/engine_ideas.py, launch.py.
+
+## 2027-01-02 - a picture of the thing studied
+
+Page added: [[picture-of-the-thing-studied|The picture of the thing studied]] (`output.system_schematic`: who draws, what FI checks, and why it never holds a study up).
+
+Sources: core/setup_schematic.py, core/setup_schematic_facts.py, core/setup_schematic_note.py, core/setup_schematic_read.py, core/drawing/, core/supplement.py.

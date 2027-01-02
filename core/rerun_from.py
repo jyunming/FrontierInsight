@@ -53,8 +53,11 @@ STEPS: dict[str, tuple[str, ...]] = {
     "claims": ("claim_check",),
     "review": ("review", "citation_check"),
 }
-# Nodes a step loops through without leaving it: the run's repair of a crashed script goes back to execute.
-_WITHIN: dict[str, tuple[str, ...]] = {"run": ("execute_reflect", "improve")}
+# Nodes a step loops through without leaving it: the run's repair of a crashed script goes back to execute, and the checks and
+# the review of a paper go back to its writing. A paper is written again from before its first draft: the drafts are moved
+# aside, so its last revision would have no draft to revise and no round of revision left.
+_WITHIN: dict[str, tuple[str, ...]] = {"run": ("execute_reflect", "improve"),
+                                       "writing": ("claim_check", "review", "replot_layout", "citation_check")}
 
 # The big blocks a map of the quest shows, and the steps in each.
 GROUPS: dict[str, tuple[str, ...]] = {
@@ -822,8 +825,8 @@ async def checkpoint_before(graph: Any, run_config: dict[str, Any], step: str) -
 
     The quest's present line is walked newest first. The newest checkpoint about to run one of the step's nodes is found, then the walk
     goes on to older ones for as long as each is still about to run one of them: a step of several nodes (the outline
-    then the script; the data collected, waited for, loaded) is done again from its first node, and never from a node
-    of an earlier pass."""
+    then the script; the data collected, waited for, loaded) is done again from its first node, and a step that later nodes
+    send back to (:data:`_WITHIN`) from its first pass since the work before it, never from a node of an earlier pass."""
     starts = set(STEPS[step])
     inside = starts | set(_WITHIN.get(step, ()))
     best = None

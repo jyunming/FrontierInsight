@@ -2415,3 +2415,18 @@ def test_the_list_ranks_no_setting_whose_value_has_no_interval() -> None:
     assert "lowest and highest of FI's value" in heading and "not ranked" not in heading and ends == ["199", "1"]
     heading, ends = shown(many, error=0.1, judged=(50, 60, 70))
     assert "196 of the 199 settings have a value with no interval and are not ranked" in heading and ends == ["70", "50"]
+
+
+def test_a_setting_named_all_is_that_setting_and_not_the_pool_of_them(tmp_path):
+    """A study's groups were ``all``, ``major`` and ``minor``: ``group=all`` pooled the three, so every value that differs
+    between them printed "not recorded", and the others said how many trials of the other groups gave none."""
+    def cell(group: str, x: float) -> dict:
+        return {"cell": {"d": 1, "group": group}, "key": f"d=1,group={group}", "planned": 3, "ok": 3, "failed": 0,
+                "metrics": {"life_h": {"values": [x, x, x]}}}
+
+    protocol = {"metrics": [{"id": "life_h", "kind": "mean"}], "grid": {"d": [1], "group": ["all", "old", "new"]}}
+    rec = pv.from_cells([cell("all", 5.0), cell("old", 4.0), cell("new", 7.0)], protocol)
+    assert pv.resolve("life_h @ group=all", rec).text == "5"
+    assert "not recorded" not in pv.resolve("life_h @ group=old | ratio @ group=all", rec).text
+    other = pv.from_cells([cell("young", 5.0), cell("old", 4.0), cell("new", 7.0)], protocol)
+    assert not pv.resolve("life_h @ group=all", other).filled, "with no setting of that name it still pools them"

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core import paper_facts as _paper_facts
+from core import setup_flow as _setup_flow
 from core import supplement as _supplement
 from core.citations import to_bibtex, to_csl_json
 from core.config import Config, resolve_page_limit
@@ -1271,6 +1272,9 @@ class PaperGenerator:
                 if beside.resolve() != supplement.resolve():
                     beside.parent.mkdir(parents=True, exist_ok=True)
                     beside.write_text(_paper_facts.without_marks(supplement.read_text(encoding="utf-8")), encoding="utf-8")
+                    chart = supplement.parent / _setup_flow.FILE  # the chart of the set-up, when the supplement shows it
+                    if chart.is_file():
+                        shutil.copyfile(chart, beside.parent / chart.name)
                 result["supplement_md"] = beside
 
         # Machine-readable citations: emit the paper's references as BibTeX +

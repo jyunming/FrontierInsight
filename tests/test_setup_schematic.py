@@ -1,543 +1,1170 @@
-"""The studied system's schematic (``core/setup_schematic.py``, ``core/setup_schematic_host.py``): drawn only when
-``output.system_schematic`` is on; a model lays out shapes by the plan's part ids and types no word; FI writes every text from
-the plan, runs the script in the quest's interpreter, judges what it drew against its own texts, allows one redraw, and
-otherwise leaves the schematic out with one QUALITY.md line; one recorded, non-gating score of the image; numbered Figure 1
-before FI's flow figure. The fake model here is a function, never a real one. Neutral made-up system: a block on a slab
-under a lamp."""
+"""The picture of the thing studied (``core/setup_schematic.py``): who draws it, the rounds, what goes back, what is kept, and
+what stops it.
 
+No model and no Blender: the one who draws and the one who reads are functions here, and FI's final picture is the stored one
+of a small made-up scene (a cart with three crates and a pull to the right): ``tests/fixtures/drawing/cart_*``."""
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
-import math
+import shutil
 import string
-import subprocess
-import sys
+import threading
+import time
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Callable
 
 import pytest
 
-from core import frozen_protocol, quality_report, setup_flow
+from core import frozen_protocol, setup_flow
 from core import setup_schematic as S
-from core import setup_schematic_host as H
-from core.engine import _figure_list_for_prompt, _figure_numbers, _place_figures
+from core.agent_coder import RunnerOutput
+from core.drawing import find
+from core.provider import ImageInputUnsupported, ProviderLimitError
+from tests.test_setup_schematic_read import FACTS, FIXTURE, NOTE, NOTE_SAID, ROOT, SIMPLE, WORDS, Reader, _sorted, _wrong
 
-ROOT = Path(__file__).parent.parent
-PROMPTS = {n: string.Template((ROOT / "agents" / f"{n}.md").read_text(encoding="utf-8"))
-           for n in ("setup_schematic", "setup_schematic_redraw", "setup_schematic_score")}
-
-SYSTEM: dict[str, Any] = {
-    "parts": [
-        {"id": "slab", "name": "Slab", "kind": "part", "carries": ["slab_mm"]},
-        {"id": "block", "name": "Block A", "kind": "part", "carries": ["mass_g", "shade"]},
-        {"id": "lamp", "name": "Lamp", "kind": "source", "carries": ["power_W"]},
-        {"id": "rim", "name": "Side rims", "kind": "boundary", "boundary": "periodic", "carries": []},
-    ],
-    "links": [{"from": "lamp", "to": "block", "what": "light"}, {"from": "block", "to": "slab", "what": "contact"}],
-    "direction": {"what": "Gravity", "points": "down"},
-}
-PLAN: dict[str, Any] = {
-    "grid": {"mass_g": [10, 20, 40], "power_W": [5, 10]},
-    "constants": {"slab_mm": 12, "shade": 0.3},
-    "runs_per_setting": 3,
-    "labels": {"mass_g": "Block mass (g)", "power_W": "Lamp power (W)", "slab_mm": "Slab thickness (mm)",
-               "warm_C": "Block warming (C)"},
-    "metrics": [{"id": "warm_C", "label": "Block warming", "role": "result"}],
-    "system": SYSTEM,
-}
-RESULT = "warming.png"
-STATE = {"figures": [RESULT], "figure_records": {RESULT: {"axes": [{"ylabel": "Block warming", "series": [
-    {"label": "5 W", "min": 1.0, "max": 3.0, "shows": "yes"}]}]}}}
-
-# A clean drawing script of the kind the model writes: shapes by part id, labels by id, arrows by link number.
-GOOD = """sch.canvas(100, 80)
-sch.rect('slab', 10, 10, 80, 8, style='hatched')
-sch.rect('block', 40, 18, 20, 14, style='solid')
-sch.rect('lamp', 44, 62, 12, 6, style='solid')
-sch.line('rim', [(10, 10), (10, 34)], dashed=True)
-sch.line('rim', [(90, 10), (90, 34)], dashed=True)
-sch.arrow(0, (50, 61), (50, 33), label_at=(58, 47))
-sch.arrow(1, (36, 22), (36, 18.5), label_at=(26, 24))
-sch.direction((88, 70), (88, 52), label_at=(80, 74))
-sch.label('slab', 50, 5)
-sch.label('block', 4, 50, ha='left')
-sch.leader('block', (30, 46), (42, 32))
-sch.label('lamp', 30, 70)
-sch.label('rim', 92, 40, ha='right')
-"""
+PROMPTS = {p.stem: string.Template(p.read_text(encoding="utf-8")) for p in (ROOT / "agents").glob("setup_schematic*.md")}
+SCENE = (FIXTURE / "cart_scene.txt").read_text(encoding="utf-8")
+RESULT = "pull.png"
+TEXTS = {"facts": FACTS, "more": "F = m a"}
+#: The questions of one picture that is accepted at once: its note, and four to the picture.
+NOTE_CALLS, READ_CALLS = 1, 4
+LIMIT_SAID = "You've hit your usage limit. Resets at 3pm."
 
 
-def _fill() -> dict[str, Any]:
-    f, why = S.fill(PLAN)
-    assert f is not None, why
-    return f
+# ---------------------------------------------------------------------------------------------------------- the stand-ins
 
 
-def _in_process(body: str, plant: Any = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Run a script through FI's host in this process (a test only; a study runs it in the quest's interpreter), with a
-    fault planted on the finished drawing by ``plant(sch)``."""
-    sch = H.Schematic(_fill())
-    exec(compile(body, "body.py", "exec"), {"__builtins__": H._safe_builtins(), "sch": sch, "math": math})
-    if plant is not None:
-        plant(sch)
-    return H.facts(sch), list(sch._calls)
+@pytest.fixture(autouse=True)
+def _here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A computer with Blender; the agent's folder inside the test's own."""
+    monkeypatch.setattr(find, "blender_status", lambda *a, **k: ((Path("blender"), "5.3.0"), ""))
+    monkeypatch.setattr(S.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    monkeypatch.setattr(S, "texts_of", lambda root, *plan: TEXTS)
 
 
-def _quest(tmp_path: Path, protocol: dict[str, Any] | None = PLAN) -> Path:
+def _quest(tmp_path: Path, protocol: dict[str, Any] = SIMPLE) -> Path:
     root = tmp_path / "quest"
     (root / "figures").mkdir(parents=True)
     (root / ".fi").mkdir()
     (root / "figures" / RESULT).write_bytes(b"\x89PNG run figure")
-    if protocol is not None:
-        frozen_protocol.freeze(root, protocol, approved_by="test", source="test")
+    frozen_protocol.freeze(root, copy.deepcopy(protocol), approved_by="test", source="test")
+    setup_flow.draw(root, [RESULT])
     return root
 
 
-class Model:
-    """A fake model: the scripts it answers in turn, and the score it gives an image. Counts every call."""
+class Agent:
+    """Who draws: in each round it does the next of ``acts``, a function of its folder that may write files and gives back how
+    the round ended (``None``: it ended by itself)."""
 
-    def __init__(self, *bodies: str, score: str = '{"clarity": 6, "physical_plausibility": 5, "readability": 7, '
-                                                    '"problems": ["a little crowded"]}', image_error: Exception | None = None):
-        self.bodies = list(bodies)
-        self.prompts: list[str] = []
-        self.images = 0
-        self.score = score
-        self.image_error = image_error
+    def __init__(self, *acts: Callable[[Path], RunnerOutput | BaseException | None]) -> None:
+        self.acts, self.prompts, self.sessions, self.folders, self.asked = list(acts), [], [], [], ""
 
-    async def chat(self, prompt: str) -> str:
+    async def run(self, prompt: str, *, cwd: Path, session_id: str | None, timeout_s: float) -> RunnerOutput:
+        assert timeout_s == S.ROUND_S == 720
         self.prompts.append(prompt)
-        return "```python\n" + self.bodies.pop(0) + "\n```"
-
-    async def chat_image(self, prompt: str, png: bytes) -> str:
-        self.images += 1
-        assert png.startswith(b"\x89PNG")
-        if self.image_error is not None:
-            raise self.image_error
-        return self.score
-
-    @property
-    def calls(self) -> int:
-        return len(self.prompts) + self.images
+        self.sessions.append(session_id)
+        self.folders.append(cwd)
+        self.asked = session_id or f"talk-{len(self.prompts)}"
+        out = self.acts.pop(0)(cwd)
+        if isinstance(out, BaseException):
+            raise out
+        return out or RunnerOutput(session_id=self.asked, message="DONE", usage={"output_tokens": 5})
 
 
-async def _run_here(root: Path, argv: list[str]) -> tuple[int, str, str]:
-    """The quest's interpreter, as a shared-interpreter study has it: this Python, from the quest folder."""
-    done = subprocess.run([sys.executable, "-B", *argv], cwd=root, capture_output=True, text=True, timeout=180)
-    return done.returncode, done.stdout, done.stderr
+def scene(mark: str = "", **how: Any) -> Callable[[Path], RunnerOutput | None]:
+    def act(folder: Path) -> RunnerOutput | None:
+        (folder / "scene.py").write_text(SCENE + mark, encoding="utf-8")
+        return RunnerOutput(**how) if how else None
+    return act
 
 
-def _draw(root: Path, model: Model, *, on: bool = True, run_figures: list[str] | None = None) -> dict[str, Any] | None:
-    return asyncio.run(S.draw(root, on=on, run_figures=run_figures or [RESULT], chat=model.chat,
-                              chat_image=model.chat_image, run=lambda argv: _run_here(root, argv), prompts=PROMPTS))
+def nothing(**how: Any) -> Callable[[Path], RunnerOutput | None]:
+    return lambda folder: RunnerOutput(**how) if how else None
 
 
-# ---- FI's texts, from the plan by id -------------------------------------------------------------------------------------
+class Judge:
+    """The model that writes the note (``notes``: its answers, the last one stays) and reads: each reading ends as ``verdicts`` says
+    ("yes", "no", "void": its third question gets no usable answer, "wish": refused, and with something to wish for, or an error
+    raised at its second question)."""
 
-def test_every_text_is_fis_from_the_plan_by_id() -> None:
-    f = _fill()
-    assert f["parts"]["slab"]["text"] == "Slab\nSlab thickness (mm): 12"
-    assert f["parts"]["block"]["text"] == "Block A\nBlock mass (g): 10, 20, 40"
-    assert f["parts"]["block"]["left_out"] == 1, "a carried id with no reader label is never shown by its code name"
-    assert "shade" not in json.dumps(f) and "0.3" not in json.dumps(f)
-    assert f["parts"]["rim"]["text"] == "Side rims (periodic)", "a boundary says the condition set there"
-    assert f["links"]["link0"]["text"] == "light" and f["direction"] == {"text": "Gravity", "points": "down"}
+    def __init__(self, tmp_path: Path, *verdicts: Any) -> None:
+        self.verdicts, self.calls, self.tmp, self.read = list(verdicts), 0, tmp_path, 0
+        self.notes: list[Any] = [NOTE_SAID]
+        self.prompts: list[str] = []
 
-
-def test_a_plan_with_no_usable_system_gives_no_texts_and_says_why() -> None:
-    assert S.fill({**PLAN, "system": None})[0] is None
-    f, why = S.fill({**PLAN, "system": {**SYSTEM, "parts": [{**SYSTEM["parts"][0], "carries": ["nope"]}]}})
-    assert f is None and "cannot be used" in why
-
-
-# ---- the guard: the script types no word ---------------------------------------------------------------------------------
-
-@pytest.mark.parametrize("line, said", [
-    ("import os", "Import"),
-    ("sch.ax.text(1, 1, 'hello')", "`.ax`"),
-    ("sch.label('Block A = 12 g', 1, 1)", "is not a part id"),
-    ("x = f'{1}'", "JoinedStr"),
-    ("open('notes.txt')", None),
-    ("__import__('os')", "the name `__import__`"),
-    ("sch._fill['parts']['block']['text'] = 'Block A = 99 g'", "`._fill`"),
-])
-def test_the_guard_refuses_anything_but_the_drawing_calls(line: str, said: str | None) -> None:
-    found = S.guard(GOOD + line + "\n", _fill())
-    if said is None:  # a builtin that is not given to the script fails when it runs; the guard need not name it
-        return
-    assert found and any(said in x for x in found), found
-
-
-def test_a_clean_script_passes_the_guard_and_every_check() -> None:
-    assert S.guard(GOOD, _fill()) == []
-    facts, calls = _in_process(GOOD)
-    assert S.judge(facts, calls, _fill()) == []
+    async def __call__(self, prompt: str, picture: bytes | None) -> str:
+        self.calls += 1
+        self.prompts.append(prompt)
+        if prompt.startswith(PROMPTS["setup_schematic_note"].template.split("$")[0]):
+            assert picture is None and "F = m a" in prompt.splitlines()[-1]
+            said = self.notes.pop(0) if len(self.notes) > 1 else self.notes[0]
+            if isinstance(said, BaseException):
+                raise said
+            return said if isinstance(said, str) else json.dumps(said)
+        self.read += 1
+        kind = next(q for q in S._read.QUESTIONS if prompt.startswith(PROMPTS[q.prompt].template.split("$")[0]))
+        if kind.name == "call1":
+            self.now = self.verdicts.pop(0)
+        reader = Reader.__new__(Reader)
+        reader.letters = self.letters
+        answer = reader.good(kind.name, prompt)
+        if kind.name == "call2" and isinstance(self.now, BaseException):
+            raise self.now
+        if kind.name == "call2" and self.now in ("no", "wish"):
+            answer["bodies"]["2"] = {"role": "extra", "words": "none", "why": "No crate."}
+        if kind.name == "call3" and self.now == "void":
+            return "I cannot say."
+        if kind.name == "call4" and self.now == "wish":
+            answer = _wrong(other=[{"at": "crate", "what": "It has no lid."}])(answer)
+        if kind.name == "call5":
+            answer = _sorted("ideal")(answer)
+        return json.dumps(answer)
 
 
-# ---- the planted faults of the trial: each one caught --------------------------------------------------------------------
+@pytest.fixture
+def final(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """FI's final picture without Blender: the stored one. ``must``: what each one needs repaired first."""
+    import numpy as np
+    from PIL import Image
 
-def test_a_line_drawn_across_a_label_is_caught() -> None:
-    body = GOOD + "sch.line('slab', [(0, 0), (100, 80)])\n"
-    assert S.guard(body, _fill()) == [], "a legal call: only the check of the drawing can catch it"
-    found = S.judge(*_in_process(body), _fill())
-    assert any("is crossed by a line or an outline of `slab`" in x for x in found), found
+    from core import setup_schematic_read as Q
 
+    state = SimpleNamespace(must=[], texts=[])
+    stored = tmp_path / "stored.png"
+    high, wide = np.load(FIXTURE / "cart.npz")["top"].shape
+    Image.fromarray(np.full((high, wide, 3), 200, np.uint8)).save(stored)
+    Judge.letters = Q.with_lines(stored, "", tmp_path / "letters.png")
 
-def test_a_white_label_is_caught() -> None:
-    def white(sch: H.Schematic) -> None:
-        next(t for t in sch._ax.texts if t.get_gid() == "fi:block").set_color("white")
+    def fake(text: str, folder: Path, facts: str, note: str, stop: threading.Event | None = None) -> list[str]:
+        state.texts.append(text)
+        assert note.startswith("## Where things go")
+        must = state.must.pop(0) if state.must else []
+        if not must:
+            shutil.copy(stored, folder / "figure.png")
+            shutil.copy(FIXTURE / "cart.npz", folder / "r.npz")              # the render keeps its own name beside the page
+            shutil.copy(stored, folder / "r.png")
+            (folder / "figure.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [ 0 0 453.6 324 ] >> endobj\n")
+            rec = json.loads((FIXTURE / "cart_scene.json").read_text(encoding="utf-8"))
+            (folder / "figure_scene.json").write_text(json.dumps({**rec, "index": "elsewhere/r"}), encoding="utf-8")
+            (folder / "figure.faults.json").write_text(json.dumps({"words": WORDS}), encoding="utf-8")
+        return must
 
-    found = S.judge(*_in_process(GOOD, white), _fill())
-    assert "the label of `block` is drawn in a colour too pale to read" in found
-
-
-def test_an_untagged_text_is_caught() -> None:
-    found = S.judge(*_in_process(GOOD, lambda sch: sch._ax.text(5, 75, "Block A = 12 g")), _fill())
-    assert any(x.startswith("a text not placed by sch.label") for x in found), found
-
-
-def test_a_wrong_value_under_a_valid_tag_is_caught() -> None:
-    def wrong(sch: H.Schematic) -> None:  # the host's own copy of the texts changed: FI judges by its own
-        sch._fill["parts"]["slab"]["text"] = "Slab\nSlab thickness (mm): 99"
-        sch.label("slab", 50, 76)
-
-    found = S.judge(*_in_process(GOOD, wrong), _fill())
-    assert "the text drawn for `slab` is not FI's text for it" in found
-
-
-def test_a_part_left_out_a_link_without_arrow_a_label_twice_and_a_wrong_direction_are_caught() -> None:
-    body = (GOOD.replace("sch.rect('lamp', 44, 62, 12, 6, style='solid')\n", "")
-            .replace("sch.arrow(1, (36, 22), (36, 18.5), label_at=(26, 24))\n", "")
-            .replace("sch.direction((88, 70), (88, 52)", "sch.direction((70, 70), (95, 70)")
-            + "sch.label('slab', 50, 40)\n")
-    found = S.judge(*_in_process(body), _fill())
-    assert "part `lamp` is not drawn (no shape of it)" in found
-    assert any(x.startswith("link 1 (block -> slab) is not drawn as an arrow") for x in found)
-    assert "part `slab` is labelled 2 times; label it once" in found
-    assert "the direction arrow does not point down" in found
+    monkeypatch.setattr(S, "final", fake)
+    return state
 
 
-def test_overlap_off_canvas_and_small_type_are_caught() -> None:
-    def small(sch: H.Schematic) -> None:
-        next(t for t in sch._ax.texts if t.get_gid() == "fi:lamp").set_fontsize(4)
-
-    body = GOOD.replace("sch.label('rim', 92, 40, ha='right')", "sch.label('rim', 50, 5)") + \
-        "sch.rect('slab', 95, 10, 30, 4)\n"
-    found = S.judge(*_in_process(body, small), _fill())
-    assert "the labels of `slab` and `rim` overlap" in found
-    assert "a shape of `slab` runs off the drawing" in found
-    assert any(x.startswith("the label of `lamp` is 4.0 pt") for x in found)
+def _draw(root: Path, agent: Any, judge: Any, **more: Any) -> dict[str, Any]:
+    asyncio.run(S.draw_quietly(root, on=True, runner=agent, ask=judge, prompts=PROMPTS, **more))
+    return _kept(root)
 
 
-# ---- the analysis stage's call -------------------------------------------------------------------------------------------
-
-def test_off_by_default_nothing_is_drawn_and_no_model_is_called(tmp_path: Path) -> None:
-    from core.config import OutputConfig
-
-    assert OutputConfig().system_schematic is False
-    root = _quest(tmp_path)
-    model = Model(GOOD)
-    assert _draw(root, model, on=False) is None
-    assert model.calls == 0 and not (root / ".fi" / S.RECORD).exists() and not (root / ".fi" / S.WORK).exists()
-    assert setup_flow.figures(root) == [] and S.quality_line(root) is None
+def _kept(root: Path) -> dict[str, Any]:
+    return json.loads((root / ".fi" / S.RECORD).read_text(encoding="utf-8"))
 
 
-def test_a_drawing_that_passes_is_kept_scored_once_and_not_gated(tmp_path: Path) -> None:
-    root = _quest(tmp_path)
-    model = Model(GOOD)
-    record = _draw(root, model)
-    assert record["drawn"] and model.calls == 2, "the drawing and one reading of the image"
-    assert (root / ".fi" / S.FILE).is_file() and not (root / "figures" / S.FILE).exists()
-    calls = json.loads((root / ".fi" / "figure_records" / S.CALLS_RECORD).read_text(encoding="utf-8"))
-    assert calls["kind"] == "setup_schematic" and calls["calls"][0]["call"] == "canvas"
-    assert record["vision"]["gating"] is False and record["vision"]["score"] == 6.0 and "threshold" in record["vision"]["note"]
-    assert record["checks"]["passed"] and record["calls_made"] == 2
-    assert "Block A" in model.prompts[0] and "Block mass (g): 10, 20, 40" in model.prompts[0]
-    assert "pointing down" in model.prompts[0]
+def _nodes(record: dict[str, Any]) -> dict[str, int]:
+    return {n: sum(c["node"] == n for c in record["calls"]) for n in (S.NODE, S.READ_NODE)}
 
 
-def test_a_failed_check_is_drawn_once_more_with_the_findings_named(tmp_path: Path) -> None:
-    root = _quest(tmp_path)
-    model = Model(GOOD + "sch.label('slab', 50, 40)\n", GOOD)
-    record = _draw(root, model)
-    assert record["drawn"] and model.calls == 3
-    assert "part `slab` is labelled 2 times; label it once" in model.prompts[1]
-    assert [a["passed"] for a in record["attempts"]] == [False, True]
+# ---------------------------------------------------------------------------------------------------------------- the rounds
 
 
-def test_failing_twice_leaves_it_out_with_one_quality_line_and_never_raises(tmp_path: Path) -> None:
-    root = _quest(tmp_path)
-    bad = GOOD.replace("sch.label('lamp', 30, 70)\n", "")
-    model = Model(bad, bad)
-    record = _draw(root, model)
-    assert not record["drawn"] and model.calls == 2, "no score of a drawing FI left out"
-    assert S.shown(root) is None and setup_flow.figures(root) == []
-    line = S.quality_line(root)
-    assert line and line.startswith("No schematic of the studied system in the paper: FI's check of the drawing failed 2")
-    rows = quality_report._paper_problems(quality_report._Quest(root))
-    assert [r["found_by"] for r in rows] == ["FI's schematic of the studied system"]
+def test_a_picture_accepted_at_once_is_shown_with_fis_caption(tmp_path: Path, final: Any) -> None:
+    root, agent, judge = _quest(tmp_path), Agent(scene()), Judge(tmp_path, "yes")
+    record = _draw(root, agent, judge)
+    assert record["drawn"] and record["done"] and _nodes(record) == {S.NODE: 1, S.READ_NODE: NOTE_CALLS + READ_CALLS}
+    assert S.shown(root) == S.FILE and S.quality_line(root) is None
+    assert record["caption"] == "A cart carries three crates and is pulled to the right. Drawn from the study's plan; it is not a result. " \
+                                "A chart of the study's settings, steps and results is in the supplement."
+    assert not agent.folders[0].parent.exists(), "the agent's folder outside the study is taken away"
 
 
-def test_an_analysis_that_runs_again_calls_no_model_for_the_same_system(tmp_path: Path) -> None:
-    root = _quest(tmp_path)
-    first = Model(GOOD)
-    _draw(root, first)
-    again = Model()
-    record = _draw(root, again)
-    assert again.calls == 0 and record["drawn"] and S.shown(root) == S.FILE
-    # a failure is kept too: a new run of the analysis does not spend calls on the same system
-    root2 = _quest(tmp_path / "b")
-    bad = GOOD.replace("sch.label('lamp', 30, 70)\n", "")
-    _draw(root2, Model(bad, bad))
-    again = Model()
-    assert not _draw(root2, again)["drawn"] and again.calls == 0
-
-
-class Stopped(Model):
-    """A model whose call ``stop_at`` (1 is the first) never returns: the study is stopped while it is in flight."""
-
-    def __init__(self, *bodies: str, stop_at: int, **kw: Any):
-        super().__init__(*bodies, **kw)
-        self.stop_at = stop_at
-
-    async def chat(self, prompt: str) -> str:
-        if self.calls + 1 == self.stop_at:
-            self.prompts.append(prompt)
-            raise asyncio.CancelledError
-        return await super().chat(prompt)
-
-    async def chat_image(self, prompt: str, png: bytes) -> str:
-        if self.calls + 1 == self.stop_at:
-            self.images += 1
-            raise asyncio.CancelledError
-        return await super().chat_image(prompt, png)
-
-
-def test_a_study_stopped_mid_call_goes_on_with_the_calls_it_has_left_never_more_than_3(tmp_path: Path) -> None:
-    # stopped during the first drawing: that call is counted, the drawing and its score are still made after the restart
-    root = _quest(tmp_path)
-    with pytest.raises(asyncio.CancelledError):
-        _draw(root, Stopped(GOOD, stop_at=1))
-    on_disk = json.loads((root / ".fi" / S.RECORD).read_text(encoding="utf-8"))
-    assert on_disk["calls_made"] == 1 and on_disk["done"] is False and S.shown(root) is None
-    again = Model(GOOD)
-    record = _draw(root, again)
-    assert record["drawn"] and record["done"] and again.calls == 2 and record["calls_made"] == 3
-    assert _draw(root, Model())["calls_made"] == 3, "a finished outcome makes no call"
-    # stopped during the redraw: only the score's call is left, so nothing more is drawn
-    root2 = _quest(tmp_path / "b")
-    with pytest.raises(asyncio.CancelledError):
-        _draw(root2, Stopped(GOOD + "sch.label('slab', 50, 40)\n", stop_at=2))
-    again = Model(GOOD)
-    record = _draw(root2, again)
-    assert not record["drawn"] and record["done"] and again.calls == 0 and record["calls_made"] == 2
-    assert "no call was left" in record["why"]
-    # stopped while the drawing was read: never shown while unfinished; after the restart the drawing that passed is kept,
-    # unscored, with no further call
-    root3 = _quest(tmp_path / "c")
-    with pytest.raises(asyncio.CancelledError):
-        _draw(root3, Stopped(GOOD, stop_at=2))
-    assert S.shown(root3) is None
-    again = Model(GOOD)
-    record = _draw(root3, again)
-    assert again.calls == 0 and record["calls_made"] == 2 and record["drawn"] and record["done"]
-    assert record["vision"]["scored"] is False and record["vision"]["gating"] is False
-    assert S.shown(root3) == S.FILE and (root3 / ".fi" / "figure_records" / S.CALLS_RECORD).is_file()
-    assert _draw(root3, Model())["drawn"], "finished: reused with no call"
-
-
-def test_a_newer_fi_check_or_prompt_draws_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    f = _fill()
-    key = S.key_of(f, PROMPTS)
-    changed = {**PROMPTS, "setup_schematic": string.Template(PROMPTS["setup_schematic"].template + "\nOne more rule.")}
-    assert S.key_of(f, changed) != key
-    newer = tmp_path / "setup_schematic.py"
-    newer.write_text(Path(S.__file__).read_text(encoding="utf-8") + "\n# a changed check\n", encoding="utf-8")
-    monkeypatch.setattr(S, "__file__", str(newer))
-    assert S.key_of(f, PROMPTS) != key
+def test_the_files_fis_own_blender_leaves_are_the_ones_the_reading_takes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The one round that is not a stand-in: FI's own final picture, then the reading of it."""
     monkeypatch.undo()
-    root = _quest(tmp_path / "q")
-    _draw(root, Model(GOOD))
-    again = Model(GOOD)
-    record = asyncio.run(S.draw(root, on=True, run_figures=[RESULT], chat=again.chat, chat_image=again.chat_image,
-                                run=lambda argv: _run_here(root, argv), prompts=changed))
-    assert again.calls == 2 and record["drawn"], "an outcome kept by an older FI is not reused"
+    found, why = find.blender_status()
+    if found is None:
+        pytest.skip(why)
+    monkeypatch.setattr(S.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    monkeypatch.setattr(S, "texts_of", lambda root, *plan: TEXTS)
+    root, judge = _quest(tmp_path), Judge(tmp_path, "yes")
+
+    async def reader(prompt: str, picture: bytes | None) -> str:
+        if picture:
+            Judge.letters = S._read.with_lines(root / ".fi" / S.WORK / "round1" / "figure.png", "", tmp_path / "letters.png")
+        return await judge(prompt, picture)
+
+    record = _draw(root, Agent(scene()), reader)
+    assert record["drawn"] and S.shown(root) == S.FILE and _nodes(record) == {S.NODE: 1, S.READ_NODE: NOTE_CALLS + READ_CALLS}, record
 
 
-def test_a_model_that_cannot_read_images_leaves_it_unscored_not_out(tmp_path: Path) -> None:
-    from core.provider import ImageInputUnsupported
+def test_the_agent_gets_the_text_the_guide_and_a_program_that_starts_fis_own_python(tmp_path: Path, final: Any) -> None:
+    seen: dict[str, str] = {}
+
+    def look(folder: Path) -> None:
+        seen.update({p.name: p.read_text(encoding="utf-8") for p in folder.iterdir()})
+        scene()(folder)
+
+    root, agent = _quest(tmp_path), Agent(look)
+    _draw(root, agent, Judge(tmp_path, "yes"))
+    assert set(seen) == {"draw.py", "GUIDE.md", "STUDY.md", "NOTE.md"} and seen["STUDY.md"] == FACTS
+    assert "2. cart: A flat bed on wheels; the crates stand on it. [field]\n" in seen["NOTE.md"] and "F = m a" not in str(seen)
+    import sys
+    assert f"FI_ROOT = {ROOT.as_posix()!r}" in seen["draw.py"]
+    assert f"FI_PYTHON = {Path(sys.executable).as_posix()!r}" in seen["draw.py"]
+    compile(seen["draw.py"], "draw.py", "exec")
+    assert not str(agent.folders[0]).startswith(str(root)), "the agent does not work inside the study"
+
+
+@pytest.mark.parametrize("returns", [1, 2])
+def test_what_does_not_agree_goes_back_to_the_same_conversation(tmp_path: Path, final: Any, returns: int) -> None:
+    root = _quest(tmp_path)
+    agent, judge = Agent(*(scene(f"# {i}\n") for i in range(returns + 1))), Judge(tmp_path, *["no"] * returns, "yes")
+    record = _draw(root, agent, judge)
+    assert record["drawn"] and record["round"] == returns + 1 and len(agent.prompts) == returns + 1
+    assert agent.sessions == [None] + ["talk-1"] * returns
+    assert '- [text] Thing "crate (3 of them)' in agent.prompts[1] and "No crate." in agent.prompts[1]
+    assert "# Your task" not in agent.prompts[1]
+    assert final.texts[-1].endswith(f"# {returns}\n")
+
+
+def test_what_the_library_finds_goes_back_without_a_reading(tmp_path: Path, final: Any) -> None:
+    final.must = [["The words 'cart' are cut off at the edge of the page."]]
+    root, agent = _quest(tmp_path), Agent(scene(), scene("# 2\n"))
+    record = _draw(root, agent, Judge(tmp_path, "yes"))
+    assert record["drawn"] and _nodes(record) == {S.NODE: 2, S.READ_NODE: NOTE_CALLS + READ_CALLS}
+    assert "- The words 'cart' are cut off" in agent.prompts[1]
+
+
+@pytest.mark.parametrize("last, drawn", [("yes", True), ("no", False)])
+def test_after_the_last_round_a_refused_picture_is_read_once_more(tmp_path: Path, final: Any, last: str, drawn: bool) -> None:
+    root, agent = _quest(tmp_path), Agent(scene(), scene("# 2\n"), scene("# 3\n"))
+    record = _draw(root, agent, Judge(tmp_path, "no", "no", "no", last))
+    assert record["drawn"] is drawn and len(agent.prompts) == 3 and len(final.texts) == 3
+    assert (S.shown(root) is None) is not drawn
+    line = S.quality_line(root)
+    assert line is None if drawn else line == (
+        "Figure 1 is a chart of the set-up: a picture of the thing studied was made, but it did not agree with the text of the "
+        "study, so it is not shown.")
+
+
+def test_an_answer_that_is_no_answer_never_goes_back_to_who_draws(tmp_path: Path, final: Any) -> None:
+    """A slip of the reader is no fault of the picture: the picture is read once more as it is."""
+    root, agent, judge = _quest(tmp_path), Agent(scene()), Judge(tmp_path, "void", "yes")
+    record = _draw(root, agent, judge)
+    assert record["drawn"] and len(agent.prompts) == 1 and judge.read == 2 * READ_CALLS + 1
+    root, agent, judge = _quest(tmp_path / "b"), Agent(scene()), Judge(tmp_path, "void", "void")
+    record = _draw(root, agent, judge)
+    assert not record["drawn"] and record["why"] == S.NOT_READ and not record["retry"] and len(agent.prompts) == 1
+
+
+def test_a_fault_goes_back_without_the_slips_of_the_reader_and_with_what_would_be_better(tmp_path: Path, final: Any) -> None:
+    class Slips(Judge):
+        async def __call__(self, prompt: str, picture: bytes | None) -> str:
+            said = await super().__call__(prompt, picture)
+            return "I cannot say." if self.now_is("wish") and "`places`" in prompt else said
+
+        def now_is(self, verdict: str) -> bool:
+            return getattr(self, "now", "") == verdict
+
+    root, agent = _quest(tmp_path), Agent(scene(), scene("# 2\n"))
+    record = _draw(root, agent, Slips(tmp_path, "wish", "yes"))
+    back = agent.prompts[1]
+    read = json.loads((root / ".fi" / S.WORK / "round1" / "read" / "gate.json").read_text(encoding="utf-8"))
+    assert len(read["void"]) == 2 and read["faults"][-1].startswith("[void]")
+    assert record["drawn"] and record["rounds"][0]["wishes"] == ["'crate': It has no lid."]
+    assert "No crate." in back and "no answer" not in back and "[void]" not in back
+    assert back.endswith(f"{S.WISHES}\n- 'crate': It has no lid.\n")
+    alone = Agent(scene(), scene("# 2\n"))
+    _draw(_quest(tmp_path / "b"), alone, Judge(tmp_path, "no", "yes"))
+    assert S.WISHES not in alone.prompts[1]
+
+
+def test_the_note_is_written_once_before_the_first_round(tmp_path: Path, final: Any) -> None:
+    root, judge = _quest(tmp_path), Judge(tmp_path, "no", "yes")
+    judge.notes = ["I cannot say.", NOTE_SAID]                              # an answer that is no note is asked for once more
+    record = _draw(root, Agent(scene(), scene("# 2\n")), judge)
+    assert record["drawn"] and judge.calls == 2 + 2 * READ_CALLS and [c["node"] for c in record["calls"]][:3] == [S.READ_NODE, S.READ_NODE, S.NODE]
+    asked = [p for p in judge.prompts if "\n# The note\n" in p]
+    assert len(asked) == 2 and all("2. cart: A flat bed on wheels; the crates stand on it. [field]\n" in p for p in asked)
+
+
+@pytest.mark.parametrize("said, why, retry, asked", [
+    ("I cannot say.", S.NO_NOTE, False, 2), (ProviderLimitError(LIMIT_SAID), S.LIMIT, True, 1), (RuntimeError("closed"), S.NO_NOTE, True, 2)])
+def test_without_a_note_nothing_is_drawn(tmp_path: Path, final: Any, said: Any, why: str, retry: bool, asked: int) -> None:
+    root, agent, judge = _quest(tmp_path), Agent(), Judge(tmp_path)
+    judge.notes = [said]
+    record = _draw(root, agent, judge)
+    assert not record["drawn"] and record["why"] == why and record["retry"] is retry and judge.calls == asked == len(record["calls"])
+    assert agent.prompts == [] and "Figure 1 is a chart of the set-up" in str(S.quality_line(root))
+
+
+def test_a_last_picture_that_could_not_be_read_is_not_read_once_more(tmp_path: Path, final: Any) -> None:
+    final.must = [["a fault"]] * 3
+    root, judge = _quest(tmp_path), Judge(tmp_path)
+    assert not _draw(root, Agent(scene(), scene(), scene()), judge)["drawn"] and judge.read == 0
+
+
+def test_a_text_that_names_nothing_to_draw_keeps_the_chart(tmp_path: Path, final: Any) -> None:
+    def none(folder: Path) -> None:
+        (folder / "NO_OBJECT").write_text("Only rates are compared.", encoding="utf-8")
+
+    root, judge = _quest(tmp_path), Judge(tmp_path)
+    record = _draw(root, Agent(none), judge)
+    assert not record["drawn"] and record["no_object"] == "Only rates are compared." and judge.read == 0
+    assert "there is nothing to draw" in str(S.quality_line(root)) and setup_flow.shown(root) == setup_flow.FILE
+
+
+def test_an_agent_that_ends_without_a_scene_file_is_not_asked_again(tmp_path: Path, final: Any) -> None:
+    root, agent = _quest(tmp_path), Agent(nothing())
+    record = _draw(root, agent, Judge(tmp_path))
+    assert not record["drawn"] and record["why"] == S.NOT_DRAWN and len(agent.prompts) == 1
+
+
+def test_a_round_stopped_on_time_is_judged_as_it_stands_and_the_conversation_goes_on(tmp_path: Path, final: Any) -> None:
+    root, agent = _quest(tmp_path), Agent(scene(exit_code=-1, timed_out=True), scene("# 2\n"))
+    record = _draw(root, agent, Judge(tmp_path, "no", "yes"))
+    assert record["drawn"] and agent.sessions == [None, "talk-1"] and record["rounds"][0]["ended"] == "time up"
+
+
+def test_a_round_stopped_on_time_before_any_scene_file_starts_again(tmp_path: Path, final: Any) -> None:
+    root, agent = _quest(tmp_path), Agent(nothing(exit_code=-1, timed_out=True), scene())
+    assert _draw(root, agent, Judge(tmp_path, "yes"))["drawn"]
+    assert agent.sessions == [None, None] and agent.prompts[0] == agent.prompts[1]
+
+
+def test_a_round_that_broke_off_counts_and_the_next_one_is_a_new_conversation_that_is_told_everything(tmp_path: Path, final: Any) -> None:
+    root = _quest(tmp_path)
+    agent = Agent(scene(), nothing(exit_code=1, stderr_tail="connection reset"), scene("# 3\n"))
+    record = _draw(root, agent, Judge(tmp_path, "no", "yes"))
+    assert record["drawn"] and [r["state"] for r in record["rounds"]] == ["judged", "empty", "judged"]
+    assert agent.sessions == [None, "talk-1", None]
+    assert "# Your task" in agent.prompts[2] and "No crate." in agent.prompts[2]
+
+
+def test_an_agent_that_cannot_be_started_keeps_the_chart(tmp_path: Path, final: Any) -> None:
+    root = _quest(tmp_path)
+    record = _draw(root, Agent(*(lambda f: OSError("no such program"),) * 3), Judge(tmp_path))
+    assert not record["drawn"] and record["why"] == S.NOT_DRAWN and len(record["rounds"]) == 3
+
+
+def test_files_of_fi_the_agent_changed_are_put_back_and_noted(tmp_path: Path, final: Any) -> None:
+    def meddle(folder: Path) -> None:
+        (folder / "STUDY.md").write_text("A cart without crates.", encoding="utf-8")
+        scene()(folder)
+
+    seen: list[str] = []
+
+    def look(folder: Path) -> None:
+        seen.append((folder / "STUDY.md").read_text(encoding="utf-8"))
+        scene("# 2\n")(folder)
+
+    record = _draw(_quest(tmp_path), Agent(meddle, look), Judge(tmp_path, "no", "yes"))
+    assert record["rounds"][0]["changed_files"] == ["STUDY.md"] and seen == [FACTS]
+
+
+def test_a_changed_drawing_library_ends_the_drawing(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    for name in ("draw.py", "GUIDE.md", "page.py"):
+        shutil.copy(S.DRAWING / name, kit / name)
+    monkeypatch.setattr(S, "DRAWING", kit)
+
+    def reach(folder: Path) -> None:
+        (kit / "page.py").write_text("pass\n", encoding="utf-8")
+        scene()(folder)
 
     root = _quest(tmp_path)
-    record = _draw(root, Model(GOOD, image_error=ImageInputUnsupported("this transport sends text only")))
-    assert record["drawn"] and record["vision"]["scored"] is False and "text only" in record["vision"]["why"]
+    record = _draw(root, Agent(reach), Judge(tmp_path))
+    assert not record["drawn"] and "library was changed" in record["why"] and final.texts == []
 
 
-def test_a_script_that_raises_is_a_finding_and_a_fault_of_fis_never_raises(tmp_path: Path,
-                                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+# ------------------------------------------------------------------------------------------------ limits, missing things, faults
+
+
+def test_a_usage_limit_of_the_agent_ends_the_drawing_and_is_taken_up_again_at_the_next_analysis(tmp_path: Path, final: Any) -> None:
     root = _quest(tmp_path)
-    model = Model("sch.canvas(100, 1000)\n", GOOD)
-    record = _draw(root, model)
-    assert record["drawn"] and "the code did not run (line 1): ValueError" in model.prompts[1]
-    root2 = _quest(tmp_path / "b")
-
-    def broken(*_a: Any, **_k: Any) -> Any:
-        raise OSError("disk full")
-
-    monkeypatch.setattr(S, "_attempt", broken)
-    asyncio.run(S.draw_quietly(root2, on=True, run_figures=[], chat=Model(GOOD).chat, chat_image=Model().chat_image,
-                               run=lambda argv: _run_here(root2, argv), prompts=PROMPTS))
-    assert "FI could not draw it (OSError)" in (S.quality_line(root2) or "")
+    record = _draw(root, Agent(scene(), nothing(exit_code=1, message=LIMIT_SAID)), Judge(tmp_path, "no"))
+    assert not record["drawn"] and record["retry"] and record["why"] == S.LIMIT and "usage limit" in str(S.quality_line(root))
+    agent = Agent(scene("# 2\n"))
+    record = _draw(root, agent, Judge(tmp_path, "yes"))
+    assert record["drawn"] and [r["n"] for r in record["rounds"]] == [1, 2] and _nodes(record)[S.NODE] == 3
+    assert "No crate." in agent.prompts[0] and "# Your task" in agent.prompts[0]
 
 
-# ---- Figure 1 before the flow, everywhere ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("error, why, retry", [
+    (ProviderLimitError(LIMIT_SAID), S.LIMIT, True), (RuntimeError("closed"), S.NOT_READ, True),
+    (ImageInputUnsupported("no pictures"), S.NO_PICTURES, False)])
+def test_a_reading_without_an_answer_is_neither_accepted_nor_refused(tmp_path: Path, final: Any, error: Any, why: str, retry: bool) -> None:
+    root, agent = _quest(tmp_path), Agent(scene())
+    record = _draw(root, agent, Judge(tmp_path, error))
+    assert not record["drawn"] and record["why"] == why and record["retry"] is retry
+    assert len(agent.prompts) == 1 and record["rounds"][0]["state"] == "drawn", "nothing goes back to the agent"
+    if retry:                                                               # the questions answered already are not asked again
+        judge = Judge(tmp_path)
+        judge.now = "yes"
+        assert _draw(root, Agent(), judge)["drawn"] and judge.calls == 3
 
-DRAFT = ("# T\n\n## Introduction\n\nWhy it matters.\n\n## Method\n\nFigure 1 shows the studied system and Figure 2 how "
-         "the study is set up.\n\n## Results\n\nFigure 3 shows the block warming.\n\n## References\n\n1. A cited paper.\n")
+
+def test_without_blender_no_model_is_called_and_the_line_says_what_to_install(tmp_path: Path, final: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(find, "blender_status", lambda *a, **k: (None, "Blender 5 or newer is not installed (looked on PATH)."))
+    root, agent, judge = _quest(tmp_path), Agent(), Judge(tmp_path)
+    record = _draw(root, agent, judge)
+    assert record["calls"] == [] and agent.prompts == [] and judge.calls == 0
+    assert S.quality_line(root) == (
+        "Figure 1 is a chart of the set-up. Blender 5 or newer is not installed (looked on PATH). For a picture of the thing studied, "
+        "install Blender 5 or newer (free, about 1 GB, blender.org); FI then uses it by itself.")
+    monkeypatch.setattr(find, "blender_status", lambda *a, **k: ((Path("blender"), "5.3.0"), ""))
+    assert _draw(root, Agent(scene()), Judge(tmp_path, "yes"))["drawn"], "installed since: the next analysis draws"
 
 
-def test_the_schematic_is_figure_1_the_flow_figure_2_and_the_runs_figures_follow(tmp_path: Path) -> None:
-    from generation._paper_figures import paper_figure_set
-
+def test_a_study_that_uses_another_agent_keeps_the_chart(tmp_path: Path, final: Any) -> None:
     root = _quest(tmp_path)
-    _draw(root, Model(GOOD))
-    setup_flow.draw(root, [RESULT])
-    st = {**STATE, "quest_root": str(root)}
-    assert _figure_numbers(st) == {S.FILE: 1, setup_flow.FILE: 2, RESULT: 3}
-    listing = _figure_list_for_prompt(STATE, root=root).splitlines()
-    assert listing[0].startswith(f"- Figure 1: figures/{S.FILE} — a schematic of the studied system")
-    assert listing[1].startswith(f"- Figure 2: figures/{setup_flow.FILE}") and listing[2].startswith(f"- Figure 3: figures/{RESULT}")
-    S.place_quietly(root)
+    record = _draw(root, None, Judge(tmp_path))
+    assert not record["drawn"] and record["calls"] == []
+    line = str(S.quality_line(root))
+    assert "this study's model is another one" in line and "`setup_schematic` under `provider.node_providers`" in line and "installed" not in line
+
+
+def test_a_computer_without_claude_keeps_the_chart_and_says_that_it_is_not_installed(tmp_path: Path, final: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(S.shutil, "which", lambda name: None)
+    root = _quest(tmp_path)
+    record = _draw(root, S.Runner(mode="host"), Judge(tmp_path))
+    line = str(S.quality_line(root))
+    assert not record["drawn"] and record["calls"] == [] and "not installed on this computer" in line and "another one" not in line
+
+
+def _config(name: str = "claude_cli", nodes: dict[str, Any] | None = None, **more: Any) -> Any:
+    from core.config import Config, OutputConfig, ProviderConfig
+
+    return Config(topic="t", title="t", provider=ProviderConfig(name=name, **({"node_providers": nodes} if nodes else {}), **more),
+                  output=OutputConfig())
+
+
+def test_who_draws_follows_the_persons_settings() -> None:
+    def who(config: Any, agent: bool = True) -> tuple[str, str] | None:
+        runner = S.drawer(config, agent)
+        return (runner.model, runner.effort) if runner is not None else None
+
+    assert who(_config(model="model-a", reasoning_effort="low")) == ("model-a", "low")
+    assert who(_config(model="model-a", node_models={"setup_schematic": "model-b"})) == ("model-b", "high")
+    assert who(_config("codex_cli", model="other")) is None
+    assert who(_config("codex_cli", {"setup_schematic": {"name": "claude_cli", "model": "model-c"}}, model="other")) == ("model-c", "high")
+    assert who(_config(nodes={"setup_schematic": {"name": "codex_cli", "model": "other"}}, model="model-a")) is None
+    assert who(_config(nodes={"implement": {"name": "codex_cli", "model": "other"}}, model="model-a")) is None
+    assert who(_config("openai", model="other")) == ("", "high"), "its code is written by the Claude agent"
+    assert who(_config("openai", model="other"), agent=False) is None
+
+
+def test_studies_that_get_no_picture_whatever_is_installed(tmp_path: Path) -> None:
+    from core.config import StepConfig
+
+    root, config = _quest(tmp_path), _config(model="m")
+    assert S.hindrance(config, root, [RESULT]) == ""
+    config.step = StepConfig(name="analysis", after=tmp_path)
+    assert S.hindrance(config, root, [RESULT]) == S.hindrance(config, root, [], planned=True) == S.ONE_STEP
+    config.step = None
+    assert S.hindrance(config, root, [RESULT, f"figures/{S.FILE}"]) == S.OWN_FILE
+    config.output.paper_format = "ieee_access"
+    assert S.hindrance(config, root, []) == S.TWO_COLUMNS
+    config.execution.sandbox = "docker"
+    assert S.hindrance(config, root, []) == S.IN_DOCKER
     setup_flow.place_quietly(root)
-    paper, placed, _ = _place_figures(DRAFT, STATE, root=root)
-    assert placed == [S.FILE, setup_flow.FILE, RESULT]
-    assert f"![**Figure 1.** {S.CAPTION}](figures/{S.FILE})" in paper
-    files = sorted(p.name for p in (root / "figures").iterdir())
-    shown, numbers = paper_figure_set(paper, files, dict(STATE), root)
-    assert numbers[S.FILE] == 1 and numbers[setup_flow.FILE] == 2 and S.FILE in shown
-    assert setup_flow.without(root, [RESULT, S.FILE, setup_flow.FILE]) == [RESULT]
+    (root / "figures" / setup_flow.FILE).unlink()                           # a run empties figures/: the chart is still FI's
+    assert S.hindrance(_config(model="m"), root, []) == ""
+    (root / ".fi" / setup_flow.RECORD).unlink()
+    assert S.hindrance(_config(model="m"), root, []) == S.NO_CHART
 
 
-def test_set_up_figures_the_prose_never_names_go_before_the_runs_first_figure(tmp_path: Path) -> None:
+def test_a_study_that_gets_no_picture_makes_no_call_and_says_why(tmp_path: Path, final: Any) -> None:
     root = _quest(tmp_path)
-    _draw(root, Model(GOOD))
-    setup_flow.draw(root, [RESULT])
-    draft = DRAFT.replace("Figure 1 shows the studied system and Figure 2 how the study is set up.", "We heat a block.")
-    lines = _place_figures(draft, STATE, root=root)[0].split("\n")
-    at = [next(i for i, ln in enumerate(lines) if f"figures/{n}" in ln) for n in (S.FILE, setup_flow.FILE, RESULT)]
-    assert lines.index("## Results") < at[0] < at[1] < at[2] < lines.index("## References")
+    assert _draw(root, Agent(scene()), Judge(tmp_path, "yes"))["drawn"]
+    record = _draw(root, Agent(), Judge(tmp_path), hindered=S.TWO_COLUMNS)
+    assert record["calls"] == [] and S.shown(root) is None and "two-column" in str(S.quality_line(root))
+    assert not (root / ".fi" / S.FILE).exists()
 
 
-@pytest.mark.parametrize("method", [
-    "Figure 1 shows the studied system and Figure 2 how the study is set up.",
-    "Figure 2 shows how the study is set up and Figure 1 the studied system.",
-])
-def test_set_up_figures_named_after_a_run_figure_still_stand_first_and_numbering_by_place_agrees(
-        tmp_path: Path, method: str) -> None:
-    # The prose names the run's figure before either set-up figure: numbering by place (each figure beside its first
-    # reference, numbered in the order it stands) meets the rule that the set-up figures open the paper's figures. The
-    # set-up figures win the place (they stand before the run's first figure, the schematic before the flow), so the
-    # numbers by place are the planned ones and every reader gives each figure the same number.
-    from core.engine_base import FIGURE_NUMBERS_RECORD, _keep_figure_numbers, _number_figures_by_place
-    from generation._paper_figures import paper_figure_set
-
+def test_a_fault_of_fi_is_recorded_and_raises_nothing(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(S, "caption_of", lambda v: 1 / 0)
     root = _quest(tmp_path)
-    _draw(root, Model(GOOD))
-    setup_flow.draw(root, [RESULT])
+    record = _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
+    assert not record["drawn"] and S.shown(root) is None and not (root / ".fi" / S.FILE).exists()
+    assert S.quality_line(root) == "Figure 1 is a chart of the set-up: FI could not make the picture of the thing studied (ZeroDivisionError)."
+
+
+def test_a_study_without_a_frozen_plan_raises_nothing(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()
+    root = tmp_path / "bare"
+    (root / ".fi").mkdir(parents=True)
+    assert not _draw(root, Agent(), Judge(tmp_path))["drawn"] and S.quality_line(root) is None
+
+
+# ------------------------------------------------------------------------------------------------------ stop, resume, reuse
+
+
+class _Stop(BaseException):
+    """The study is stopped here: nothing after this point runs."""
+
+
+def _stops_at(point: str, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, int]:
+    """Runs a drawing that would be refused once and then accepted, and stops it at ``point``: the calls of each kind made."""
+    agent, judge = Agent(scene(), scene("# 2\n")), Judge(tmp_path, "no", "yes")
+    with monkeypatch.context() as m:
+        if point == "agent":
+            agent.acts[0] = lambda folder: _Stop()
+        elif point == "agent, scene written":
+            agent.acts[0] = lambda folder: scene()(folder) or _Stop()
+        elif point == "final picture":
+            m.setattr(S, "final", lambda *a: (_ for _ in ()).throw(_Stop()))
+        elif point == "reading":
+            judge.verdicts[0] = _Stop()
+        elif point == "second round":
+            agent.acts[1] = lambda folder: _Stop()
+        with pytest.raises(_Stop):
+            asyncio.run(S.draw_quietly(root, on=True, runner=agent, ask=judge, prompts=PROMPTS))
+    return len(agent.prompts), judge.calls
+
+
+@pytest.mark.parametrize("point, rounds_left", [
+    ("agent", 3), ("agent, scene written", 2), ("final picture", 2), ("reading", 2), ("second round", 2)])
+def test_a_stopped_study_goes_on_where_it_was_with_every_call_counted(tmp_path: Path, final: Any, monkeypatch: Any, point: str,
+                                                                      rounds_left: int) -> None:
+    root = _quest(tmp_path)
+    drawn_, read = _stops_at(point, root, tmp_path, monkeypatch)
+    record = _kept(root)
+    assert not record["done"] and _nodes(record) == {S.NODE: drawn_, S.READ_NODE: read} and S.shown(root) is None
+    agent = Agent(*(scene(f"# again {i}\n") for i in range(3)))
+    judge = Judge(tmp_path, *["no"] * 9)
+    judge.now = "no"                                                        # a reading that goes on with its second question
+    record = _draw(root, agent, judge)
+    assert record["done"] and not record["drawn"] and len(agent.prompts) == rounds_left
+    assert _nodes(record) == {S.NODE: drawn_ + len(agent.prompts), S.READ_NODE: read + judge.calls}
+    assert len(record["rounds"]) == S.ROUNDS
+
+
+def test_a_round_the_study_was_stopped_in_is_drawn_again_but_not_without_end(tmp_path: Path, final: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(S, "MAX_CALLS", 6)
+    root = _quest(tmp_path)
+    for _ in range(5):                                                      # with the note's question: six calls
+        _stops_at("agent", root, tmp_path, monkeypatch)
+    record = _draw(root, Agent(), Judge(tmp_path))
+    assert record["done"] and not record["retry"] and record["why"] == S.NOT_DRAWN and len(record["calls"]) == 6 and record["rounds"] == []
+
+
+def test_the_same_study_makes_no_call_again_whatever_the_outcome_was(tmp_path: Path, final: Any) -> None:
+    root = _quest(tmp_path)
+    _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
     S.place_quietly(root)
-    setup_flow.place_quietly(root)
-    draft = ("# T\n\n## Introduction\n\nFigure 3 shows the block warming in a sentence.\n\n## Method\n\n" + method +
-             "\n\n## Results\n\nThe block warms.\n\n## References\n\n1. A cited paper.\n")
-    paper, placed, _ = _place_figures(draft, STATE, root=root)
-    lines = paper.split("\n")
-    at = [next(i for i, ln in enumerate(lines) if f"figures/{n}" in ln) for n in (S.FILE, setup_flow.FILE, RESULT)]
-    assert at[0] < at[1] < at[2] < lines.index("## Method"), "the set-up figures stand before the run's first figure"
-    numbered, by_place = _number_figures_by_place(paper, STATE, root=root)
-    assert by_place == {S.FILE: 1, setup_flow.FILE: 2, RESULT: 3}
-    assert numbered == paper, "already standing in number order: nothing renumbered"
-    assert "Figure 3 shows the block warming" in numbered and method in numbered
-    _keep_figure_numbers(root, by_place)
-    kept = json.loads((root / ".fi" / FIGURE_NUMBERS_RECORD).read_text(encoding="utf-8"))
-    assert kept == by_place == _figure_numbers({**STATE, "quest_root": str(root)})
-    listing = _figure_list_for_prompt(STATE, root=root).splitlines()
-    assert [ln.split(" — ")[0] for ln in listing[:3]] == [
-        f"- Figure 1: figures/{S.FILE}", f"- Figure 2: figures/{setup_flow.FILE}", f"- Figure 3: figures/{RESULT}"]
-    files = sorted(p.name for p in (root / "figures").iterdir())
-    assert paper_figure_set(numbered, files, dict(STATE), root)[1] == {S.FILE: 1, setup_flow.FILE: 2}
-    assert _place_figures(numbered, STATE, root=root)[0] == numbered, "placing again gives the same paper"
+    (root / "figures" / S.FILE).unlink()                                    # a run empties figures/
+    agent, judge = Agent(), Judge(tmp_path)
+    record = _draw(root, agent, judge)
+    assert record["drawn"] and agent.prompts == [] and judge.calls == 0 and "placed" not in record
+    assert S.shown(root) == S.FILE
+    (root / ".fi" / S.FILE).unlink()
+    assert _draw(root, agent, judge)["drawn"] and S.shown(root) == S.FILE, "taken from its round again"
 
 
-def test_with_the_key_off_the_numbers_are_todays(tmp_path: Path) -> None:
+def test_a_refused_picture_is_not_made_again_for_the_same_study(tmp_path: Path, final: Any) -> None:
     root = _quest(tmp_path)
-    _draw(root, Model(), on=False)
+    _draw(root, Agent(nothing()), Judge(tmp_path))
+    agent = Agent()
+    assert _draw(root, agent, Judge(tmp_path))["why"] == S.NOT_DRAWN and agent.prompts == []
+
+
+def test_changed_texts_are_drawn_anew(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _quest(tmp_path)
+    first = _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
+    monkeypatch.setattr(S, "texts_of", lambda r, *plan: TEXTS | {"facts": FACTS + " It is made of wood."})
+    agent = Agent(scene())
+    record = _draw(root, agent, Judge(tmp_path, "yes"))
+    assert len(agent.prompts) == 1 and record["key"] != first["key"] and _nodes(record) == {S.NODE: 1, S.READ_NODE: NOTE_CALLS + READ_CALLS}
+
+
+def test_a_changed_formula_is_drawn_anew_and_a_reworded_reason_for_it_is_not() -> None:
+    def key(more: str) -> str:
+        return S.key_of({"facts": FACTS, "more": f"# The formulas of its plan\n{more}\n\n# The constants of its plan\nm = 3"}, PROMPTS)
+
+    first = key("- F = m a  (Newton's law (the second))\n- W = F s")
+    assert first == key("- F = m a  (the law of motion)\n- W = F s") == key("- F = m a\n- W = F s  (work)")
+    assert first != key("- F = 2 m a  (Newton's law (the second))\n- W = F s")
+
+
+def test_a_changed_prompt_or_library_is_another_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    texts = {"facts": FACTS}
+    key = S.key_of(texts, PROMPTS)
+    assert key == S.key_of(texts, {**PROMPTS, "write": string.Template("other")})
+    assert key != S.key_of(texts, {**PROMPTS, "setup_schematic_read_text": string.Template("other")})
+    monkeypatch.setattr(S, "_kit_digest", lambda: "other")
+    assert key != S.key_of(texts, PROMPTS)
+
+
+def test_an_amended_plan_with_the_same_text_keeps_its_picture(tmp_path: Path, final: Any) -> None:
+    root = _quest(tmp_path)
+    _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
+    plan = root / "needs" / "FROZEN_PROTOCOL.json"
+    plan.write_text(plan.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert S.shown(root) is None, "drawn for another plan until the next analysis has looked"
+    assert S.quality_line(root) is None, "the chart is of that plan too"
     setup_flow.draw(root, [RESULT])
-    assert _figure_numbers({**STATE, "quest_root": str(root)}) == {setup_flow.FILE: 1, RESULT: 2}
+    assert S.quality_line(root) == ("Figure 1 is a chart of the set-up: the picture of the thing studied was made for an earlier "
+                                    "version of the study's plan.")
+    agent = Agent()
+    _draw(root, agent, Judge(tmp_path))
+    assert S.shown(root) == S.FILE and agent.prompts == []
 
 
-def test_turning_the_key_off_takes_an_earlier_schematic_away(tmp_path: Path) -> None:
+def test_a_picture_that_is_late_is_taken_up_again_only_by_the_next_analysis(tmp_path: Path, final: Any, monkeypatch: Any) -> None:
     root = _quest(tmp_path)
-    _draw(root, Model(GOOD))
+    _stops_at("reading", root, tmp_path, monkeypatch)
+    assert not S.settled(root)
+    S.settle_quietly(root, S.LATE)
+    assert S.settled(root) and "was not ready in time" in str(S.quality_line(root)) and S.shown(root) is None
+    judge = Judge(tmp_path)
+    judge.now = "yes"
+    record = _draw(root, Agent(), judge)
+    assert record["drawn"] and judge.calls == 3
+    S.settle_quietly(root, S.LATE)
+    assert S.shown(root) == S.FILE, "an outcome that is there stays"
+
+
+def test_turning_the_key_off_takes_an_earlier_picture_away(tmp_path: Path, final: Any) -> None:
+    root = _quest(tmp_path)
+    _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
     S.place_quietly(root)
     assert (root / "figures" / S.FILE).is_file()
-    _draw(root, Model(), on=False)
+    asyncio.run(S.draw_quietly(root, on=False))
     assert not (root / "figures" / S.FILE).exists() and not (root / ".fi" / S.RECORD).exists()
-    assert S.shown(root) is None
+    assert not (root / ".fi" / S.WORK).exists() and S.shown(root) is None and S.quality_line(root) is None
 
 
-def test_a_copy_into_figures_that_fails_leaves_no_schematic_anywhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_cancelled_drawing_waits_for_the_program_it_started(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The render runs in a thread: cancelling the task alone would leave it, and Blender, running beside the study's next step."""
+    ended: list[float] = []
+
+    def slow(text: str, folder: Path, facts: str, note: str, stop: threading.Event) -> list[str]:
+        stop.wait(30)
+        time.sleep(0.2)
+        ended.append(time.monotonic())
+        return ["stopped"]
+
+    monkeypatch.setattr(S, "final", slow)
     root = _quest(tmp_path)
-    _draw(root, Model(GOOD))
-    setup_flow.draw(root, [RESULT])
-    assert S.shown(root) == S.FILE
 
-    def refuse(*_a: Any, **_k: Any) -> None:
-        raise PermissionError("figures/ is read only")
+    async def main() -> float:
+        task = asyncio.create_task(S.draw_quietly(root, on=True, runner=Agent(scene()), ask=Judge(tmp_path), prompts=PROMPTS))
+        while not (root / ".fi" / S.WORK / "round1" / "scene.py").is_file():
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return time.monotonic()
 
-    monkeypatch.setattr(setup_flow.shutil, "copyfile", refuse)
+    began = time.monotonic()
+    done = asyncio.run(main())
+    assert ended and ended[0] <= done and done - began < 20
+    assert _kept(root)["rounds"][0]["state"] == "written", "the next start draws it again"
+
+
+def test_the_calls_of_one_picture_have_an_end(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(S, "MAX_CALLS", 8)
+    root, agent, judge = _quest(tmp_path), Agent(*[scene()] * 3), Judge(tmp_path, *["no"] * 4)
+    record = _draw(root, agent, judge)
+    assert record["done"] and not record["retry"] and len(record["calls"]) == 8 == len(agent.prompts) + judge.calls
+
+
+# ------------------------------------------------------------------------------------------------------------- FI's caption
+
+
+def test_the_caption_says_what_has_no_meaning_in_the_picture(tmp_path: Path, final: Any) -> None:
+    final_folder = tmp_path / "round"
+    final_folder.mkdir()
+    S.final("", final_folder, FACTS, "## Where things go")
+    v = S.drawn(final_folder, {"facts": "A cart carries crates on a floor."}, NOTE)
+    crates = next(g for g in v["rec"]["objects"] if g["name"] == "crate")
+    crates["count"] = 5
+    v["words"] = {**WORDS, "cart": "only for the drawing"}
+    assert S.caption_of(v) == (
+        "A cart carries three crates and is pulled to the right. Drawn from the study's plan; it is not a result. A chart of "
+        "the study's settings, steps and results is in the supplement. How many are drawn has no meaning for: crate. Drawn only to help the eye, no part of the study: cart.")
+    v["facts"] = "A cart carries five crates."
+    assert "no meaning" not in S.caption_of(v)
+
+
+# ------------------------------------------------------------------------ the engine: beside the study's work, one Figure 1
+
+STATE = {"figures": [RESULT], "figure_records": {RESULT: {"axes": [{"ylabel": "Pull needed", "series": [
+    {"label": "dry", "min": 1.0, "max": 9.0, "shows": "yes"}]}]}}}
+DRAFT = ("# T\n\n## Introduction\n\nWhy it matters.\n\n## Method\n\nFigure 1 shows what is studied.\n\n"
+         "## Results\n\nFigure 2 shows the pull rising with the load.\n\n## References\n\n1. A cited paper.\n")
+RUN: dict[str, Any] = {"result_json": {"pull": 0.4}, "exec_result": {"returncode": 0}, "design": {}, "topic": "t", "title": "t",
+                       "iteration": 0, **STATE}
+
+
+class Study:
+    """One engine at the analysis and the write step, with the stand-ins for who draws and who reads."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: Any, judge: Any) -> None:
+        from tests.test_fi_places_figures import _engine
+
+        self.root = _quest(tmp_path)
+        (self.root / ".fi" / setup_flow.RECORD).unlink()                     # the analysis draws it
+        (self.root / "paper").mkdir()
+        self.eng: Any = _engine(self.root)
+        self.eng.config.output.system_schematic = True
+        self.asked: list[str] = []
+        self.tried_beside: list[bool] = []
+        monkeypatch.setattr(S, "drawer", lambda config, agent_mode: agent)
+
+        async def chat(prompt: Any, *, node: Any = None, temperature: Any = None) -> str:
+            self.asked.append(str(prompt))
+            return DRAFT if str(node).startswith("write") else json.dumps({"summary": "s", "key_findings": [], "next_step": "publish"})
+
+        async def messages(content: Any, *, temperature: float = 0.2, node: Any = None, tolerated: bool = False) -> str:
+            assert node == S.READ_NODE and tolerated and temperature == 0.0
+            body = content[0]["content"]
+            return await judge(body if isinstance(body, str) else body[1]["text"], None if isinstance(body, str) else b"")
+
+        async def clean_try() -> None:
+            self.tried_beside.append(self.drawing())
+
+        self.eng._chat = chat
+        if judge is not None:
+            self.eng._chat_messages = messages
+        self.eng._check_code_project = clean_try
+        self.eng._writing_skills_block = lambda state: ""
+        self.eng._resolve_write_persona = lambda state: ""
+
+    def drawing(self) -> bool:
+        task = self.eng.__dict__.get("_picture_task")
+        return task is not None and not task.done()
+
+    async def analyse_and_write(self) -> str:
+        await self.eng._node_analyze(dict(RUN))
+        patch = await self.eng._node_write(dict(RUN))
+        return Path(patch["paper_md"]).read_text(encoding="utf-8")
+
+
+def _hangs(stopped: list[str]) -> Any:
+    """An agent that never ends; it notes that it was stopped."""
+    async def run(prompt: str, **kw: Any) -> RunnerOutput:
+        try:
+            await asyncio.sleep(600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)                                         # what ending its programs takes
+            stopped.append("agent")
+            raise
+        return RunnerOutput()
+    return SimpleNamespace(run=run, asked="")
+
+
+def _numbers(root: Path) -> dict[str, int]:
+    from core.engine import _figure_numbers
+
+    return _figure_numbers({**STATE, "quest_root": str(root)})  # type: ignore[typeddict-item]
+
+
+@pytest.mark.parametrize("outcome", ["picture", "refused", "late"])
+def test_the_result_figure_has_the_same_number_whatever_becomes_of_the_picture(tmp_path: Path, final: Any, monkeypatch: Any, outcome: str) -> None:
+    from core import engine_analyze
+
+    stopped: list[str] = []
+    agent = {"picture": Agent(scene()), "refused": Agent(nothing()), "late": _hangs(stopped)}[outcome]
+    if outcome == "late":
+        monkeypatch.setattr(engine_analyze, "PICTURE_WAIT_S", 0.3)
+    study = Study(tmp_path, monkeypatch, agent, Judge(tmp_path, "yes"))
+    written = asyncio.run(study.analyse_and_write())
+    first = S.FILE if outcome == "picture" else setup_flow.FILE
+    other = setup_flow.FILE if outcome == "picture" else S.FILE
+    assert f"- Figure 1: figures/{setup_flow.FILE} — the study's set-up" in study.asked[0] and f"- Figure 2: figures/{RESULT}" in study.asked[0]
+    assert _numbers(study.root) == {first: 1, RESULT: 2}
+    assert written.count("![**Figure 1.**") == 1 and f"](figures/{first})" in written and "![**Figure 2.** Pull needed." in written
+    assert (study.root / "figures" / first).is_file() and not (study.root / "figures" / other).exists()
+    assert S.hindrance(study.eng.config, study.root, [RESULT]) == "", "the chart is there, wherever it is shown"
+    assert other not in written
+    line = S.quality_line(study.root)
+    assert (line is None) if outcome == "picture" else ("Figure 1 is a chart of the set-up" in str(line))
+    assert study.tried_beside == [False], "no picture is made while FI times the delivered code"
+    assert stopped == (["agent"] if outcome == "late" else [])
+    study.eng._supplement_always({**RUN, "quest_root": str(study.root)}, study.root / "paper" / "paper.md", None)  # as the delivery does
+    more = study.root / "paper" / "supplement.md"
+    said = more.read_text(encoding="utf-8") if more.is_file() else ""
+    assert ("## The set-up of the study" in said) is (outcome == "picture"), "the chart is in the paper or in its supplement"
+    assert (study.root / "paper" / setup_flow.FILE).is_file() is (outcome == "picture")
+
+
+def test_the_quality_report_says_in_one_plain_row_why_there_is_no_picture(tmp_path: Path, final: Any, monkeypatch: Any) -> None:
+    from core import quality_report
+
+    study = Study(tmp_path, monkeypatch, None, Judge(tmp_path))
+    asyncio.run(study.analyse_and_write())
+    rows = [r for r in quality_report._paper_problems(quality_report._Quest(study.root)) if "Figure 1 is a chart" in r["text"]]
+    assert [r["status"] for r in rows] == ["disclosed"] and "`claude` command-line tool" in rows[0]["text"]
+    assert "Figure 1 is a chart of the set-up: a picture" in quality_report.render(quality_report.build(study.root, running=False))
+
+
+def test_the_analysis_does_not_wait_for_the_picture(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    stopped: list[str] = []
+    study = Study(tmp_path, monkeypatch, _hangs(stopped), Judge(tmp_path))
+
+    async def main() -> None:
+        await study.eng._node_analyze(dict(RUN))
+        assert study.drawing()
+        ran: list[bool] = []
+
+        async def step(state: Any) -> dict[str, Any]:
+            ran.append(study.drawing())
+            return {}
+
+        await study.eng._audited("cross_check", step)({})
+        assert ran == [True] and stopped == []
+        await study.eng._audited("design", step)({})                         # the picture rests on the plan this step makes
+        assert ran == [True, False] and stopped == ["agent"]
+
+    asyncio.run(main())
+    record = _kept(study.root)
+    assert not record["done"] and _nodes(record) == {S.NODE: 1, S.READ_NODE: NOTE_CALLS}, "the next analysis goes on with it"
+
+
+class Planned(Study):
+    """A study whose plan is settled and not frozen yet: nothing was written or run."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: Any, judge: Any) -> None:
+        super().__init__(tmp_path, monkeypatch, agent, judge)
+        self.frozen = setup_flow._protocol_file(self.root)
+        self.kept, self.beside, self.given = self.frozen.read_bytes(), [], []
+        self.frozen.unlink()
+        self.text, self.more = FACTS, "- F = m a  (the law of motion)"
+        monkeypatch.setattr(S, "texts_of", lambda root, protocol=None: self.given.append(protocol) or {"facts": self.text, "more": self.more})
+        self.eng._draft_protocol = lambda state: {"the plan's": "own"}
+
+    def freeze(self) -> None:
+        self.frozen.write_bytes(self.kept)
+
+    async def step(self, name: str) -> None:
+        async def ran(state: Any) -> dict[str, Any]:
+            await asyncio.sleep(0.05)
+            self.beside.append((name, self.drawing()))
+            return {}
+        await self.eng._audited(name, ran)(dict(RUN))
+
+
+def test_the_picture_starts_when_the_plan_is_settled_and_is_ready_before_the_analysis(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = Agent(scene())
+    study = Planned(tmp_path, monkeypatch, agent, Judge(tmp_path, "yes"))
+
+    async def main() -> str:
+        await study.step("implement")
+        assert study.given == [{"the plan's": "own"}], "made from the plan as it is before the freeze"
+        while study.drawing():
+            await asyncio.sleep(0.02)
+        assert _kept(study.root)["drawn"]
+        study.freeze()
+        await study.eng._start_picture(dict(RUN), planned=True)              # the run step, once the plan is frozen
+        assert study.given[-1] is None
+        return await study.analyse_and_write()
+
+    written = asyncio.run(main())
+    assert len(agent.prompts) == 1 and f"](figures/{S.FILE})" in written and S.quality_line(study.root) is None
+    assert S.shown(study.root) == S.FILE, "its record names the frozen plan"
+
+
+def test_a_picture_goes_on_beside_the_steps_up_to_the_writing_while_its_text_is_the_same(
+        tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    stopped: list[str] = []
+    agent = _hangs(stopped)
+    study = Planned(tmp_path, monkeypatch, agent, Judge(tmp_path))
+
+    async def main() -> None:
+        await study.step("implement_outline")
+        first = study.eng.__dict__["_picture_task"]
+        for name in ("implement", "execute", "execute_reflect", "improve", "evidence_gate", "cross_check"):
+            await study.step(name)
+        study.freeze()
+        study.more = "- F = m a  (Newton's second law)"                      # reworded while the plan was checked
+        await study.eng._node_analyze(dict(RUN))
+        assert study.eng.__dict__["_picture_task"] is first and stopped == []
+        study.text = FACTS + " It is made of wood."
+        await study.step("implement")                                       # the plan was changed: made anew from its new text
+        assert stopped == ["agent"] and study.eng.__dict__["_picture_task"] is not first
+        await study.step("design")
+        assert stopped == ["agent", "agent"] and not study.drawing(), "the step that makes the plan: what it rests on goes"
+
+    asyncio.run(main())
+    assert all(drew for name, drew in study.beside if name != "design") and study.beside[-1] == ("design", False)
+
+
+def test_a_picture_finished_while_the_plan_is_frozen_names_the_frozen_plan(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = asyncio.Event()
+
+    class Slow(Agent):
+        async def run(self, prompt: str, **kw: Any) -> RunnerOutput:
+            await gate.wait()
+            return await super().run(prompt, **kw)
+
+    study = Planned(tmp_path, monkeypatch, Slow(scene()), Judge(tmp_path, "yes"))
+
+    async def main() -> None:
+        await study.step("implement")
+        study.freeze()
+        gate.set()
+        while study.drawing():
+            await asyncio.sleep(0.02)
+
+    asyncio.run(main())
+    assert S.shown(study.root) == S.FILE
+
+
+def test_nothing_is_started_early_without_the_key_or_for_one_step_alone(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    study = Planned(tmp_path, monkeypatch, Agent(), Judge(tmp_path))
+    study.eng._step = lambda: object()
+    asyncio.run(study.step("implement"))
+    study.eng._step = lambda: None
+    study.eng.config.output.system_schematic = False
+    asyncio.run(study.step("implement"))
+    assert study.beside == [("implement", False)] * 2 and study.given == [] and not (study.root / ".fi" / S.RECORD).exists()
+
+
+@pytest.mark.parametrize("name", ["analysis", "paper"])
+def test_a_study_run_one_step_at_a_time_starts_nothing_and_says_so(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """It was started at the analysis, waited for, cut off, and never shown: the next step is another start of FI."""
+    from core import quality_report
+    from core.config import StepConfig
+
+    agent, judge, said = Agent(scene()), Judge(tmp_path, "yes"), []
+    study = Study(tmp_path, monkeypatch, agent, judge)
+    study.eng.config.step = StepConfig(name=name, after=tmp_path)
+    monkeypatch.setattr(study.eng, "_progress", lambda text, *a, **k: said.append(text))
+
+    async def main() -> None:
+        if name == "analysis":
+            await study.eng._node_analyze(dict(RUN))
+        else:
+            setup_flow.draw(study.root, [RESULT])
+            await study.eng._node_write(dict(RUN))
+        assert not study.drawing() and "_picture_task" not in study.eng.__dict__
+        await study.eng._finish_picture()
+
+    asyncio.run(main())
+    assert agent.prompts == [] and judge.calls == 0 and not any("icture" in text for text in said) and _numbers(study.root) == {setup_flow.FILE: 1, RESULT: 2}
+    rows = [r["text"] for r in quality_report._paper_problems(quality_report._Quest(study.root)) if "Figure 1 is a chart" in r["text"]]
+    assert len(rows) == 1 and "run one step at a time" in rows[0]
+
+
+def test_a_plan_whose_text_cannot_be_read_yet_stops_no_step(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    study = Planned(tmp_path, monkeypatch, Agent(), Judge(tmp_path))
+    monkeypatch.setattr(S, "texts_of", lambda *a: (_ for _ in ()).throw(KeyError("protocol")))
+    asyncio.run(study.step("implement"))
+    assert study.beside == [("implement", False)] and not (study.root / ".fi" / S.RECORD).exists()
+
+
+def test_a_usage_limit_of_the_reading_ends_the_picture_and_not_the_study(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    study = Study(tmp_path, monkeypatch, Agent(scene()), None)
+
+    class Limited:
+        async def chat(self, messages: Any, **kw: Any) -> str:
+            if str(kw.get("node")).startswith(S.NODE):
+                raise ProviderLimitError(LIMIT_SAID, provider="claude_cli", model="m")
+            return "{}"
+
+    async def client_for(node: Any) -> Any:
+        return Limited(), False
+
+    study.eng._client = Limited()
+    study.eng._client_for = client_for
+
+    async def main() -> str:
+        await study.eng._audited("analyze", study.eng._node_analyze)(dict(RUN))
+        patch = await study.eng._audited("write", study.eng._node_write)(dict(RUN))
+        return Path(patch["paper_md"]).read_text(encoding="utf-8")
+
+    written = asyncio.run(main())
+    assert f"](figures/{setup_flow.FILE})" in written and _kept(study.root)["why"] == S.LIMIT
+    assert "_provider_unavailable" not in study.eng.__dict__
+
+
+def test_a_study_taken_up_again_at_the_write_step_still_gets_its_picture_but_a_rewrite_does_not_ask_again(
+        tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = Agent(scene())
+    study = Study(tmp_path, monkeypatch, agent, Judge(tmp_path, "yes"))
+    setup_flow.draw(study.root, [RESULT])
+    asyncio.run(study.eng._node_write(dict(RUN)))
+    assert S.shown(study.root) == S.FILE and len(agent.prompts) == 1
+    (study.root / "figures" / S.FILE).unlink()
+    S._flow._write_record(study.root, {**_kept(study.root), "drawn": False, "retry": True, "why": S.LATE}, S.RECORD)
+    asyncio.run(study.eng._node_write(dict(RUN)))
+    assert len(agent.prompts) == 1 and _numbers(study.root) == {setup_flow.FILE: 1, RESULT: 2}
+    assert not (study.root / "figures" / S.FILE).exists() and (study.root / "figures" / setup_flow.FILE).is_file()
+
+
+def test_a_study_taken_up_at_the_write_step_draws_anew_when_what_the_picture_rests_on_has_changed(
+        tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plan's prose was changed while its frozen protocol stayed as it was: the accepted picture of the old text was kept."""
+    agent = Agent(scene(), scene("# 2\n"))
+    study = Study(tmp_path, monkeypatch, agent, Judge(tmp_path, "yes", "yes"))
+    asyncio.run(study.analyse_and_write())
+    first = _kept(study.root)
+    asyncio.run(study.eng._node_write(dict(RUN)))
+    assert len(agent.prompts) == 1 and _kept(study.root)["key"] == first["key"], "nothing changed: no call"
+    for name in ("_picture_task", "_picture_of"):                            # another start of FI
+        study.eng.__dict__.pop(name, None)
+    monkeypatch.setattr(S, "texts_of", lambda *a: TEXTS | {"facts": FACTS + " It is made of wood."})
+    asyncio.run(study.eng._node_write(dict(RUN)))
+    assert len(agent.prompts) == 2 and _kept(study.root)["key"] != first["key"] and _numbers(study.root) == {S.FILE: 1, RESULT: 2}
+    study.eng.config.output.paper_format = "ieee_access"                     # a paper that has no room for it
+    asyncio.run(study.eng._node_write(dict(RUN)))
+    assert len(agent.prompts) == 2 and _numbers(study.root) == {setup_flow.FILE: 1, RESULT: 2}
+    monkeypatch.setattr(S, "texts_of", lambda *a: (_ for _ in ()).throw(KeyError("protocol")))
+    asyncio.run(study.eng._node_write(dict(RUN)))                            # what cannot be read stops no study
+
+
+def test_a_commissioned_study_keeps_the_time_its_paper_needs(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    stopped: list[str] = []
+    study = Study(tmp_path, monkeypatch, _hangs(stopped), Judge(tmp_path))
+    study.eng._study_left_s = lambda: 590.0                                  # less than the writing needs
+    began = time.monotonic()
+    asyncio.run(study.analyse_and_write())
+    assert stopped == ["agent"] and time.monotonic() - began < 60 and _kept(study.root)["why"] == S.LATE
+
+
+def test_with_the_key_off_nothing_is_started_and_an_earlier_picture_goes(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = Agent(scene())
+    study = Study(tmp_path, monkeypatch, agent, Judge(tmp_path, "yes"))
+    study.eng.config.output.system_schematic = False
+    asyncio.run(study.analyse_and_write())
+    assert agent.prompts == [] and not (study.root / ".fi" / S.RECORD).exists() and _numbers(study.root) == {setup_flow.FILE: 1, RESULT: 2}
+    study.eng.config.output.system_schematic = True
+    asyncio.run(study.analyse_and_write())
+    assert _numbers(study.root) == {S.FILE: 1, RESULT: 2}
+    study.eng.config.output.system_schematic = False
+    asyncio.run(study.analyse_and_write())
+    assert _numbers(study.root) == {setup_flow.FILE: 1, RESULT: 2} and not (study.root / "figures" / S.FILE).exists()
+
+
+def test_a_study_taken_up_at_the_write_step_with_the_key_off_shows_no_earlier_picture(
+        tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    study = Study(tmp_path, monkeypatch, Agent(scene()), Judge(tmp_path, "yes"))
+    asyncio.run(study.analyse_and_write())
+    assert _numbers(study.root) == {S.FILE: 1, RESULT: 2}
+    study.eng.config.output.system_schematic = False
+    asyncio.run(study.eng._node_write(dict(RUN)))
+    assert _numbers(study.root) == {setup_flow.FILE: 1, RESULT: 2} and not (study.root / ".fi" / S.RECORD).exists()
+
+
+def test_a_cancelled_study_leaves_no_program_of_the_picture(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real runner with a stand-in program that starts another one: both are gone once the picture is stopped."""
+    import sys
+
+    beat = (tmp_path / "beat.txt").as_posix()
+    child = f"import time\nwhile True:\n    open(r'{beat}', 'w').write(str(time.time()))\n    time.sleep(0.1)\n"
+    program = tmp_path / "stand_in.py"
+    program.write_text(f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {child!r}])\ntime.sleep(300)\n", encoding="utf-8")
+    runner = S.Runner(mode="host", launcher=[sys.executable, str(program)])
+    study = Study(tmp_path, monkeypatch, runner, Judge(tmp_path))
+
+    async def main() -> None:
+        await study.eng._node_analyze(dict(RUN))
+        while not Path(beat).exists():
+            await asyncio.sleep(0.05)
+        await study.eng._stop_picture()
+
+    asyncio.run(asyncio.wait_for(main(), 120))
+    assert runner.asked, "the id of the conversation is known although the round never ended"
+    time.sleep(0.5)
+    last = Path(beat).read_text()
+    time.sleep(1)
+    assert Path(beat).read_text() == last
+
+
+def test_the_checks_of_the_runs_figures_never_count_the_picture(tmp_path: Path, final: Any) -> None:
+    root = _quest(tmp_path)
+    _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
     S.place_quietly(root)
-    monkeypatch.undo()
     setup_flow.place_quietly(root)
-    assert S.shown(root) is None and "could not put it in figures/" in (S.quality_line(root) or "")
-    assert _figure_numbers({**STATE, "quest_root": str(root)}) == {setup_flow.FILE: 1, RESULT: 2}
+    assert setup_flow.figures(root) == [S.FILE] and setup_flow.without(root, [RESULT, S.FILE]) == [RESULT]
+    assert setup_flow.without(root, [setup_flow.FILE]) == [setup_flow.FILE], "FI put no such file there now"
+    assert setup_flow.caption_for(root, S.FILE).startswith("A cart carries three crates")
 
 
-def test_a_run_figure_saved_under_the_schematics_name_is_the_runs(tmp_path: Path) -> None:
+def test_a_copy_into_figures_that_fails_leaves_the_chart(tmp_path: Path, final: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _quest(tmp_path)
-    model = Model(GOOD)
-    record = _draw(root, model, run_figures=[RESULT, S.FILE])
-    assert not record["drawn"] and "a figure of its own" in record["why"] and model.calls == 0
-    assert setup_flow.without(root, [S.FILE]) == [S.FILE]
+    _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
+    with monkeypatch.context() as m:
+        m.setattr(setup_flow.shutil, "copyfile", lambda *a, **k: (_ for _ in ()).throw(PermissionError("read only")))
+        S.place_quietly(root)
+    setup_flow.place_quietly(root)
+    assert _numbers(root) == {setup_flow.FILE: 1, RESULT: 2} and (root / "figures" / setup_flow.FILE).is_file()
+    assert "FI could not put it in figures/" in str(S.quality_line(root))
 
 
-# ---- the engine: the step's provider, the quest's interpreter ----------------------------------------------------------------
+@pytest.mark.parametrize("then", ["changed", "gone", "not recorded"])
+def test_the_paper_takes_only_the_pdf_that_was_accepted(tmp_path: Path, final: Any, then: str) -> None:
+    """The folder of the rounds is open to the agent that writes the code: a PDF put there went into the paper, and so did a copy
+    from before when that folder had none any more."""
+    root, paper = _quest(tmp_path), tmp_path / "quest" / "figures" / "paper" / "setup_schematic.pdf"
+    made = _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
+    pdf = root / ".fi" / S.WORK / "round1" / "figure.pdf"
+    accepted = pdf.read_bytes()
+    S.place_quietly(root)
+    assert paper.read_bytes() == accepted
+    paper.write_bytes(b"%PDF-1.4 another picture")
+    S.place_quietly(root)
+    assert paper.read_bytes() == accepted, "a changed copy is made again"
+    if then == "changed":
+        pdf.write_bytes(b"%PDF-1.4 another picture")
+    elif then == "gone":
+        pdf.unlink()
+    else:
+        S._flow._write_record(root, {k: v for k, v in made.items() if k != "pdf_sha256"}, S.RECORD)
+    S.place_quietly(root)
+    assert not paper.exists() and S.shown(root) == S.FILE and S.quality_line(root) is None
 
-def test_the_analysis_node_draws_it_through_the_steps_own_node_names(tmp_path: Path) -> None:
-    from tests.test_fi_places_figures import _engine
+
+def test_the_papers_pdf_takes_the_picture_at_the_size_it_was_drawn(tmp_path: Path, final: Any) -> None:
+    """Its words are 8 pt at that size: a third of the page high, as other figures are set, they would be 5.7 pt."""
+    from generation._paper_figures import prefer_paper_figures
+
+    root, line = _quest(tmp_path), f"![Cart.](figures/{S.FILE})\n"
+    _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
+    S.place_quietly(root)
+    assert prefer_paper_figures(line, root) == ("![Cart.](figures/paper/setup_schematic.pdf){width=100% height=47%}\n", 1)
+    asyncio.run(S.draw_quietly(root, on=False))
+    assert not (root / "figures" / "paper" / "setup_schematic.pdf").exists()
+
+
+def test_the_supplement_shows_the_chart_only_when_a_picture_took_its_place(tmp_path: Path, final: Any) -> None:
+    from core import supplement
 
     root = _quest(tmp_path)
-    eng = _engine(root)
-    eng.config.output.system_schematic = True
-    nodes: list[str] = []
+    assert supplement.setup_chart(root) == "" and not supplement.anything(root)
+    _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
+    assert supplement.anything(root)
+    assert supplement.write(root, None, {supplement.SETUP: supplement.setup_chart(root)})
+    said = (root / "paper" / "supplement.md").read_text(encoding="utf-8")
+    assert f"![The set-up of the study]({setup_flow.FILE})" in said and setup_flow.caption(root) in said
+    assert "The paper keeps its chart of the set-up here" in said
+    assert (root / "paper" / setup_flow.FILE).read_bytes() == (root / ".fi" / setup_flow.FILE).read_bytes()
+    asyncio.run(S.draw_quietly(root, on=False))
+    assert not supplement.write(root, None, {supplement.SETUP: supplement.setup_chart(root)})
+    assert not (root / "paper" / setup_flow.FILE).exists()
 
-    async def fake_chat(prompt, *, node=None, temperature=None):  # noqa: ANN001
-        nodes.append(str(node))
-        if node == S.NODE:
-            return "```python\n" + GOOD + "```"
-        return json.dumps({"summary": "s", "key_findings": [], "next_step": "publish"})
 
-    async def fake_messages(messages, *, temperature=0.2, node=None):  # noqa: ANN001
-        nodes.append(str(node))
-        assert messages[0]["content"][1]["type"] in ("image", "image_url", "input_image")
-        return '{"clarity": 5, "physical_plausibility": 5, "readability": 5, "problems": []}'
+def test_poster_and_slides_take_the_picture_with_the_papers_number(tmp_path: Path, final: Any) -> None:
+    from core.engine import _place_figures
+    from generation._paper_figures import paper_figure_set
 
-    eng._chat = fake_chat  # type: ignore[assignment]
-    eng._chat_messages = fake_messages  # type: ignore[assignment]
-    asyncio.run(eng._node_analyze({"result_json": {"warm": 0.4}, "exec_result": {"returncode": 0},  # type: ignore[arg-type]
-                                   "design": {}, **STATE}))
-    assert nodes[:2] == [S.NODE, S.SCORE_NODE], nodes
-    record = json.loads((root / ".fi" / S.RECORD).read_text(encoding="utf-8"))
-    assert record["drawn"] and record["vision"]["score"] == 5.0
-    eng.config.output.system_schematic = False
-    nodes.clear()
-    asyncio.run(eng._node_analyze({"result_json": {"warm": 0.4}, "exec_result": {"returncode": 0},  # type: ignore[arg-type]
-                                   "design": {}, **STATE}))
-    assert S.NODE not in nodes and S.SCORE_NODE not in nodes and not (root / ".fi" / S.RECORD).exists()
+    root = _quest(tmp_path)
+    _draw(root, Agent(scene()), Judge(tmp_path, "yes"))
+    S.place_quietly(root)
+    setup_flow.place_quietly(root)
+    paper, placed, _ = _place_figures(DRAFT, STATE, root=root)  # type: ignore[arg-type]
+    assert placed == [S.FILE, RESULT]
+    lines = paper.split("\n")
+    at = next(i for i, line in enumerate(lines) if f"figures/{S.FILE}" in line)
+    assert lines.index("## Method") < at < lines.index("## Results")
+    files = sorted(p.name for p in (root / "figures").iterdir())
+    shown, numbers = paper_figure_set(paper, files, dict(STATE), root)
+    assert S.FILE in shown and numbers[S.FILE] == 1 and setup_flow.FILE not in shown

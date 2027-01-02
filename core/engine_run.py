@@ -446,6 +446,7 @@ class RunStageMixin:
             checks_from += time.monotonic() - sizing_from  # made once: it does not follow a repair
         # From here on the protocol is what the record says (core/frozen_protocol.py).
         self._freeze_protocol_if_due(state)
+        await self._start_picture(state, planned=True)  # the plan may have changed on its way here: drawn anew only then
         # What `code/study.json` (the project's own `run.py`) will run is what the protocol says, before any trial runs.
         await self._study_follows_protocol(state)
         # A figure is drawn from what the run computed, never from numbers typed into the plotting code: the scripts are

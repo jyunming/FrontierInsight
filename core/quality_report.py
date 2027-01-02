@@ -1084,10 +1084,10 @@ def _paper_problems(q: _Quest) -> list[dict[str, str]]:
         out.append(_problem("paper", no_setup, "FI's set-up figure", "disclosed", f".fi/{_setup_flow.RECORD}"))
     from . import setup_schematic as _setup_schematic
 
-    # The schematic of the studied system was asked for (output.system_schematic) and is not in the paper: said once.
-    no_schematic = _setup_schematic.quality_line(q.root)
-    if no_schematic:
-        out.append(_problem("paper", no_schematic, "FI's schematic of the studied system", "disclosed",
+    # A picture of the thing studied was asked for (output.system_schematic) and the paper shows the chart instead: said once.
+    no_picture = _setup_schematic.quality_line(q.root)
+    if no_picture:
+        out.append(_problem("paper", no_picture, "FI's picture of the thing studied", "disclosed",
                             f".fi/{_setup_schematic.RECORD}"))
 
     # A figure whose legend or caption says something its record does not draw (FI writes both from the record, so a

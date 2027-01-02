@@ -1,0 +1,1 @@
+A cart carries three crates. A pull F acts on the cart to the right.

@@ -844,9 +844,34 @@ sees; PowerPoint shows them as native equations.
 output:
   visual_check: true          # false turns the check off
   visual_check_ai: false      # true also asks your provider to look at the screenshots
-  system_schematic: false     # true also draws a schematic of the studied system as Figure 1 (at most 3 model calls)
+  system_schematic: false     # true opens the paper with a picture of the thing studied (see below)
   visual_check_max_redos: 2   # 0 to 2 new versions of the slides or poster
 ```
+
+### `output.system_schematic`: a picture of the thing studied
+
+Off by default. With `true`, the paper, the poster and the slides open with a picture of the thing the study is about
+(a cart with its load and the rope that pulls it, say) in place of the chart of the study's set-up, which then goes to
+`paper/supplement.md`. It needs two programs on your computer: Blender 5 or newer (free, <https://www.blender.org>; `fi
+--doctor` says whether FI finds it) and the `claude` command-line tool, which draws the picture from the study's plan.
+`claude` must also be a model you chose for this study, since its account pays for the drawing. That is so when `claude`
+writes the study's code. For any other study, name it for the drawing alone:
+
+```yaml
+provider:
+  name: gemini                       # the study's own provider, as before
+  node_providers:
+    setup_schematic: { name: claude_cli, model: sonnet }
+```
+
+Otherwise the chart stays. The picture is made while the code is written and run, takes about 9 to 23 minutes and, in the
+trials, about 1.3 million tokens, most of them cached.
+
+Before the drawing, a model writes down what a specialist of the field would tell an illustrator: how each thing is built
+and which way things go at the study's numbers. Every number on the picture must stand in the study's plan, every word in
+the plan or that note, and a model compares the finished picture with both. When anything does not agree, or the picture is not ready in time, the chart stays and `QUALITY.md` says why in one
+line. A missing program or a used-up usage limit ends the picture, never the study. It is not made for a study that runs
+in Docker, for a study run one step at a time (`step:`) or for a two-column paper.
 
 ### `execution.sandbox: docker` — what it actually does
 
@@ -899,7 +924,7 @@ paper.pdf                             ← if pandoc + a LaTeX engine
 slides.md / slides.pptx / slides.pdf  ← if `slides` is in output.kinds
 poster.tex / poster.pdf               ← if `poster`
 talk.md                               ← if `speech`
-figures/*.png                         ← every plot the experiment produced, and setup_flow.png: the study's set-up (inputs → computation → results), drawn by FI from the plan and shown in the paper, poster and slides (with output.system_schematic: true, setup_schematic.png too: the studied system's parts and what touches what, every word on it FI's)
+figures/*.png                         ← every plot the experiment produced, and setup_flow.png: the study's set-up (inputs → computation → results), drawn by FI from the plan and shown in the paper, poster and slides (with output.system_schematic: true, setup_schematic.png in its place: a picture of the thing studied; the chart is then in paper/supplement.md)
 data/results/                         ← a copy of the data tables an accepted run wrote (and, with two scripts, raw/); a file, or raw/ as a whole, over 200 MB stays where it is
 code/                                 ← the code that ran, runnable on its own: experiment.py (+ simulate.py), run.py, requirements.txt, README.md, CHANGELOG.md (each change marked Added / Changed / Fixed / Tidied, with a line saying whether the results changed) (+ its own git history)
 run_output/                           ← only if you run `python code/run.py`: its own results, apart from the quest's

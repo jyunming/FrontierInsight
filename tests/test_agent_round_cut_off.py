@@ -428,3 +428,32 @@ def test_the_last_round_that_ended(tmp_path: Path) -> None:
     (tmp_path / ac.RECORD).write_text(json.dumps({"rounds": [{"n": 1, "status": "done"}, {"n": 2, "status": "timed_out"},
                                                              {"n": 3, "status": "started"}]}), encoding="utf-8")
     assert ac.last_round_ended(tmp_path) == 2
+
+
+# --- a second version's finding in the last round ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rounds, first_at, sent", [(1, 1, 0), (1, 0, 1), (3, 0, 2)])
+def test_a_function_a_second_version_shows_wrong_never_ends_the_study(
+        tmp_path: Path, monkeypatch, rounds: int, first_at: int, sent: int) -> None:  # noqa: ANN001
+    """A stored study ended on a function first called wrong in the judgement after its last round of fixes, which the
+    agent had never been told. That the study's version is the wrong one is a model's reading: it is sent while a round is
+    left, and written down after that."""
+    agent = _Agent([_code("crash" if first_at else "reading")] + [_code()] * 9)
+    eng = _engine(tmp_path, agent)
+    _Checks(monkeypatch, eng)
+    monkeypatch.setattr(ab, "FIX_ROUNDS", rounds)
+    asked: list[bool] = []
+
+    async def gate_pass(*_a: Any) -> Any:
+        if len(agent.prompts) - 1 < first_at:
+            return eng._code_review_failed_run(CRASH, script="experiment.py", check="small_run_crash"), None, False
+        asked.append(eng._agent_may_repair_second_version("rate"))
+        if asked[-1]:
+            raise ab.RepairForAgent(ab.SECOND_VERSION_REPAIR, about="rate")
+        return None, None, False
+
+    monkeypatch.setattr(eng, "_gate_pass", gate_pass)
+    _write(eng)
+    assert _build(eng) == (None, None, False)
+    assert asked[-1] is False and sum("second, independently written version" in p for p in agent.prompts) == sent

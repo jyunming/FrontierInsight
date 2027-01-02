@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any
@@ -491,3 +493,10 @@ def test_a_largest_with_no_recorded_error_is_tabulated_alone_and_meets_no_precis
     got = metric_spec.statistics([{"peak_yield": 7.5}], plan, quest_root=tmp_path)
     assert not got["estimates"] and got["unsupported"] == [
         {"id": "peak_yield @ temperature=300", "reason": "no interval: no error above 0 is recorded for it"}]
+
+
+@pytest.mark.parametrize("first", ["run_checks", "result_checks", "trial_table", "results_by_setting"])
+def test_each_module_around_the_table_can_be_imported_first(first: str) -> None:
+    """A test file run alone stopped at its first line: the results check and this table imported each other."""
+    done = subprocess.run([sys.executable, "-c", f"import core.{first}"], cwd=Path(__file__).parents[1], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

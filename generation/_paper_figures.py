@@ -97,9 +97,10 @@ PAPER_LEAST_SCALE = 0.75
 _TEXT_HEIGHT_IN = 9.7
 
 
-def _height_share(height_in: float) -> int:
-    """The share of the text height, in percent, a copy ``height_in`` inches tall is set at at most."""
-    needed = math.ceil(100 * PAPER_LEAST_SCALE * height_in / _TEXT_HEIGHT_IN)
+def _height_share(height_in: float, least: float = PAPER_LEAST_SCALE) -> int:
+    """The share of the text height, in percent, a copy ``height_in`` inches tall is set at at most; ``least``: the scale
+    its text must keep."""
+    needed = math.ceil(100 * least * height_in / _TEXT_HEIGHT_IN)
     return min(PAPER_HEIGHT_MOST, max(PAPER_HEIGHT_SHARE, needed))
 
 
@@ -107,12 +108,15 @@ def prefer_paper_figures(markdown: str, root: Path, *, two_column: bool = False)
     """``(markdown, n)``: each image of ``figures/<stem>.png`` (or .jpg, .svg) whose paper copy
     ``figures/paper/<stem>.pdf`` exists under ``root``, beside the figure itself, points at that copy instead, with
     ``{width=NN% height=33%}``: its share of the line width that the copy was drawn at, and at most a third of the
-    page's text height, or what a figure of many rows needs to be read (:func:`_height_share`; the templates keep a
-    figure's aspect ratio, so a tall figure is scaled down to that height and a wide one is set at its width). An attribute block the writer gave is kept as it is. ``n`` is how many were
-    swapped. A two-column paper is returned unchanged."""
+    page's text height, or what a figure of many rows needs to be read (:func:`_height_share`). The templates keep a
+    figure's aspect ratio, so a tall figure is scaled down to that height and a wide one is set at its width. FI's
+    picture of the thing studied keeps the size it was drawn at, for its words are 8 pt there. An attribute block the
+    writer gave is kept as it is. ``n`` is how many were swapped. A two-column paper is returned unchanged."""
     if two_column:
         return markdown, 0
-    swapped = 0
+    from core import setup_flow as _setup_flow
+
+    swapped, setups = 0, _setup_flow.figures(root)
 
     def swap(match: re.Match[str]) -> str:
         nonlocal swapped
@@ -129,7 +133,9 @@ def prefer_paper_figures(markdown: str, root: Path, *, two_column: bool = False)
         if not attributes:
             size = _size_in(pdf)
             share = min(100, max(10, round(100 * size[0] / PAPER_FULL_WIDTH_IN))) if size else 100
-            attributes = f"{{width={share}% height={_height_share(size[1]) if size else PAPER_HEIGHT_SHARE}%}}"
+            least = 1.0 if f"{stem}.{suffix}" in setups else PAPER_LEAST_SCALE
+            height = _height_share(size[1], least) if size else PAPER_HEIGHT_SHARE
+            attributes = f"{{width={share}% height={height}%}}"
         swapped += 1
         return f"](figures/{PAPER_DIRNAME}/{stem}.pdf){attributes}"
 
@@ -173,7 +179,7 @@ def paper_figure_set(
     numbers returned are those of the figures with a call record: only those get the paper's number and caption. A quest
     with no call record (an older one) gets :func:`figures_in_paper` and no numbers, as before. FI's set-up figure
     (``core.setup_flow``) gets the paper's number and caption like a figure with a call record: FI drew it and wrote its
-    caption from its own records (the studied system's schematic, ``core.setup_schematic``, alike)."""
+    caption from its own records (a picture of the thing studied, ``core.setup_schematic``, alike)."""
     from core import setup_flow as _setup_flow
 
     shown = figures_in_paper(paper_md, files)

@@ -22,10 +22,11 @@ what the study reports (:func:`_reported`), its main ones first. Long lists are 
 writes says; a list of steps or results is cut only where it would make the figure taller (:func:`_with_what_fits`), and
 the main results and the steps that make them are kept. No number is typed by a model.
 
-The figure is the paper's Figure 1 (Figure 2 when the studied system's schematic of ``core/setup_schematic.py`` is
-drawn, which comes first), so it must exist before FI gives any figure a number: the analysis is the first step
-that is shown the numbered figure list (``core.engine._figure_list_for_prompt``) and writes prose that names figures by
-number, which the writer then reads. So it is drawn at the start of every analysis (:func:`draw_quietly`, called by
+The figure is the paper's Figure 1, unless a picture of the thing studied takes its place (``core/setup_schematic.py``,
+made beside the study's work when the config asks for it): there is one set-up figure at any time (:func:`figures`), so no
+figure number depends on whether that picture is ready in time. It must exist before FI gives any figure a number: the
+analysis is the first step that is shown the numbered figure list (``core.engine._figure_list_for_prompt``) and writes
+prose that names figures by number, which the writer then reads. So it is drawn at the start of every analysis (:func:`draw_quietly`, called by
 ``Engine._node_analyze``), when the frozen plan and the final code's function steps exist, into ``.fi/setup_flow.png``
 (each run empties ``figures/``), and the write stage copies it into ``figures/`` (:func:`place_quietly`). FI's record
 of what it drew is ``.fi/setup_flow.json``: the boxes and their text, the caption, and the digests of the drawing and of
@@ -131,7 +132,7 @@ def _protocol_file(root: Path) -> Path:
 
 
 def _record(root: Any, name: str = RECORD) -> dict[str, Any] | None:
-    """FI's record of a set-up figure (``.fi/<name>``: this flow's by default, the system's schematic's by its name)."""
+    """FI's record of a set-up figure (``.fi/<name>``: this chart's by default, the picture's by its name)."""
     if not root:
         return None
     record = _json(Path(str(root)) / ".fi" / name)
@@ -168,7 +169,7 @@ def shown(root: Any, record_name: str = RECORD) -> str | None:
     shown when FI drew it from the frozen plan as it now stands (:func:`_drawn_now`). Once the write stage has tried
     (``placed`` in the record), it is shown only when that copy worked and ``figures/`` holds the file FI drew: a copy
     that failed, or a file gone since, gives no set-up figure for every reader alike. ``record_name``: another set-up
-    figure's record (the studied system's schematic, ``core.setup_schematic``), held to the same rule. Never raises."""
+    figure's record (the picture of the thing studied, ``core.setup_schematic``), held to the same rule. Never raises."""
     try:
         record = _record(root, record_name)
         if not _drawn_now(root, record):
@@ -187,20 +188,20 @@ def caption(root: Any, record_name: str = RECORD) -> str:
 
 
 def _records(root: Any) -> list[dict[str, Any] | None]:
-    """FI's records of its set-up figures, in their figure order: the studied system's schematic, then this flow."""
+    """FI's records of its set-up figures: the picture of the thing studied, then this chart."""
     from . import setup_schematic as _schematic
 
     return [_record(root, _schematic.RECORD), _record(root, RECORD)]
 
 
 def figures(root: Any) -> list[str]:
-    """The file names of FI's set-up figures the study shows, in the order they are numbered (the studied system's
-    schematic first, then how the study is set up): the one list every figure number, the paper, the poster and the slides
-    go by. Each is held to :func:`shown`. Never raises."""
+    """The file name of the one set-up figure the study shows, in a list (empty: none): the picture of the thing studied when
+    there is one, else this chart. The one list every figure number, the paper, the poster and the slides go by. Each is
+    held to :func:`shown`. Never raises."""
     from . import setup_schematic as _schematic
 
     try:
-        return [name for name in (shown(root, _schematic.RECORD), shown(root, RECORD)) if name]
+        return [name for name in (shown(root, _schematic.RECORD), shown(root, RECORD)) if name][:1]
     except Exception:  # noqa: BLE001
         return []
 
@@ -1002,13 +1003,21 @@ def draw_quietly(root: Path, run_figures: list[str] | None, log: Any = None) -> 
 def place_quietly(root: Path, log: Any = None, record_name: str = RECORD) -> None:
     """The write stage's call: FI's drawing, when the study shows it (:func:`shown`), copied into ``figures/`` where the
     paper, the poster and the slides embed it. Nothing is drawn here, so the numbers the analysis was given stand. Never
-    raises. ``record_name``: another set-up figure's record (the studied system's schematic)."""
+    raises. ``record_name``: another set-up figure's record (the picture of the thing studied), placed before this chart,
+    which goes into ``figures/`` only when that picture is not shown."""
     record: dict[str, Any] | None = None
     try:
         root = Path(root)
         record = _record(root, record_name)
+        from . import setup_schematic as _schematic
+
         if not _drawn_now(root, record):
             _forget_copy(root, record)
+            return
+        if record_name == RECORD and shown(root, _schematic.RECORD):
+            _forget_copy(root, record)
+            if record.pop("placed", None) is not None:  # not a copy that failed: it may be placed at a later write
+                _write_record(root, record, record_name)
             return
         target = root / "figures" / str(record["file"])
         if _digest(target) != str(record["png_sha256"]):

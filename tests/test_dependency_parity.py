@@ -157,3 +157,12 @@ def test_version_floors_agree_across_manifests() -> None:
         f"Version specifier drift between the two manifests: {mismatched}. "
         f"Bump both together."
     )
+
+
+def test_what_fi_draws_with_is_installed_with_fi() -> None:
+    """FI draws the chart of a study's set-up in its own process (core/setup_flow.py): with matplotlib among the development
+    packages only, a plain install left every paper without it."""
+    data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    core = {_name_of(s) for s in data["project"]["dependencies"]}
+    assert {"matplotlib", "numpy", "pillow"} <= core
+    assert "matplotlib" not in {_name_of(s) for s in data["project"]["optional-dependencies"]["dev"]}, "declared once"
