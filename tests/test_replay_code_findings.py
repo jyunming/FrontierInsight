@@ -348,6 +348,34 @@ async def test_a_contradiction_in_the_plan_is_put_to_the_plan_and_never_to_the_c
 
 
 @pytest.mark.asyncio
+async def test_a_contradiction_the_plan_s_model_could_not_be_asked_about_for_its_limit_is_asked_on_resume(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.provider import ProviderLimitError, ProviderUnusable
+
+    info = _info(CONFLICT)
+    conflict = _finding(_logic(CONFLICT, info["conflict_finding"]), plan_conflict=True, why=info["conflict_why"])
+    models = Models(lambda n, code: [conflict], lambda prompt: "", lambda who, prompt: "")
+    engine = _engine_with(tmp_path, CONFLICT, models)
+    _readable_plan(engine)
+    asked: list[int] = []
+
+    async def limited_once(design: Any, sha: str, **kw: Any) -> tuple[Any, str]:
+        asked.append(1)
+        if len(asked) == 1:
+            raise ProviderUnusable(ProviderLimitError("You've hit your 5-hour limit"))
+        return design, sha
+
+    monkeypatch.setattr(engine, "_ask_plan_to_complete", limited_once)
+    with pytest.raises(ProviderUnusable):
+        await engine._code_review_gate(WITH_PLAN)
+    (issue,) = cr.load(engine.quest_root)["issues"].values()
+    assert issue["outcome"] == "open" and "plan_asked" not in issue
+    assert await engine._code_review_gate(WITH_PLAN) is None
+    (issue,) = cr.load(engine.quest_root)["issues"].values()
+    assert len(asked) == 2 and issue["outcome"] == "plan problem" and issue["plan_asked"] is True
+
+
+@pytest.mark.asyncio
 async def test_once_the_protocol_is_frozen_a_contradiction_of_the_plan_is_only_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from core import frozen_protocol as _frozen
 

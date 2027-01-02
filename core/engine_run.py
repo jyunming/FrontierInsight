@@ -2016,6 +2016,46 @@ class RunStageMixin:
                 out[q] = str(why).strip()[:400]
         return out
 
+    def _seeds_left_out(self, state: QuestState) -> bool:
+        """Whether the run's other seeds were not run (they wait while a repair may still change the code)."""
+        return (self.config.engine.execute_replicates > 1 and not state.get("result_json_trials")
+                and len(state.get("result_json_replicates") or []) <= 1)
+
+    def _let_stand(self, state: QuestState, stand: dict[str, str], implausible: list[Any], history: list[dict[str, Any]],
+                   attempt_no: int) -> QuestState:
+        """The patch for the state when the repair says the values ``stand`` names (with its reason) are what the method
+        gives: they are kept, marked as outside the range the plan expected, and not sent back again."""
+        iters = int(state.get("exec_reflect_iter", 0) or 0)
+        self._log.warning(
+            "[execute_reflect] the repair says these values are right as they are; FI keeps them and marks them "
+            "outside the range the plan expected: %s", "; ".join(f"{q} ({why[:120]})" for q, why in stand.items()))
+        standing = [v for v in implausible if _stand_quantity(v) in stand]
+        # Each stand is held to the places and values it was said of, so code that later gives another value there
+        # (another repair, an improve round, a redesign) is checked again.
+        in_force = self._in_force(state)
+        old = state.get("bounds_stand")
+        bounds_stand = {q: {"why": str(e.get("why") or ""), "at": sorted(_stood({"bounds_stand": {q: e}}))}
+                        for q, e in (old.items() if isinstance(old, dict) else ()) if isinstance(e, dict)}
+        for q, why in stand.items():
+            at = set((bounds_stand.get(q) or {}).get("at") or ()) | {
+                _stand_key(v, in_force) for v in standing if _stand_quantity(v) == q}
+            bounds_stand[q] = {"why": why, "at": sorted(at)}
+        history.append({"iter": attempt_no, "returncode": 0,
+                        "patch_summary": "(values stand: " + ", ".join(sorted(stand)) + ")"})
+        out = {"bounds_stand": bounds_stand, "exec_reflect_history": history,
+               **self._bounds_after_repairs(state, standing)}  # type: ignore[arg-type]
+        stood = {k for e in bounds_stand.values() for k in e.get("at") or ()}
+        if any(_stand_key(v, in_force) not in stood for v in implausible):
+            # Other findings are left as they are with no change to the code: this turn is a repair spent (whatever
+            # the turn was for), so a run that keeps them goes to the end of the repairs and no further.
+            out["exec_reflect_iter"] = iters + 1
+        elif self._seeds_left_out(state):
+            # The run's other seeds were not run while a repair was coming: the same code runs again, and its seeds
+            # with it. The rerun is a repair spent, so a value that changes on every run cannot rerun for ever.
+            out["exec_patch_pending"] = True
+            out["exec_reflect_iter"] = iters + 1
+        return out
+
     def _reply_changes_code(self, state: QuestState, parsed: Any, script_code: str) -> bool:
         """Whether a repair reply changes the code that ran: the script it makes (its ``code``, or its ``functions`` put
         into ``script_code``) is another program than ``script_code`` once comments and layout are set aside, or a
@@ -2361,8 +2401,12 @@ class RunStageMixin:
                 "parameter), fix it. A declared range is the plan's estimate, not a "
                 "fact: if a value is a finite number the method genuinely gives here, "
                 "it is a result. Do not change the code for it, and do not set it to "
-                "null or leave it out; name it under \"values_stand\" with the reason "
-                "(\"values_stand\": {\"<name>\": \"<why this value is right>\"}), and FI "
+                "null or leave it out; " + (
+                    f"say so at the end of your last message, one line for each: `{_agent_build_mod.VALUE_STANDS} "
+                    "<name> - <why this value is right>`"
+                    if self._agent_mode() else
+                    "name it under \"values_stand\" with the reason "
+                    "(\"values_stand\": {\"<name>\": \"<why this value is right>\"})") + ", and FI "
                 "keeps it and marks it as outside the range the plan expected. Emit null "
                 "with the reason under \"why_missing\" only where the method gives no "
                 "finite value (it diverges, a fit fails). "
@@ -2396,6 +2440,8 @@ class RunStageMixin:
             stdout_for_prompt = exec_result.get("stdout_tail", "")[:2000]
             returncode_for_prompt = str(rc)
             result_json_note = "yes" if has_result_json else "no"
+
+        for_the_agent = stdout_for_prompt  # before the notes on how a chat repair writes its reply
 
         # Two scripts (execution.split_analysis): a failure in the simulation rewrites
         # simulate.py; everything else (a crash in the analysis, a result that runs but is
@@ -2466,9 +2512,11 @@ class RunStageMixin:
                 own_failure_block = self._prompts["execute_reflect_failure"].substitute(failure=own) + "\n\n"
         if self._agent_mode():
             # The coding agent fixes its own code (core/agent_build.py): one round, with what the run said.
-            return await self._reflect_by_agent(state, iters, bump, returncode_for_prompt, stdout_for_prompt,
+            beyond = implausible if rc == 0 and has_result_json and not degenerate and not findings else []
+            return await self._reflect_by_agent(state, iters, bump, returncode_for_prompt, for_the_agent,
                                                 exec_result, spent, own_failure=own_failure_block,
-                                                tag=_numeric.REPAIR_FOR if numeric_turn else "", attempt=attempt_no)
+                                                tag=_numeric.REPAIR_FOR if numeric_turn else "", attempt=attempt_no,
+                                                beyond=beyond)
         prompt = self._prompts["execute_reflect"].substitute(
             topic_block=self._topic_block(),
             own_failure_block=own_failure_block,
@@ -2522,36 +2570,7 @@ class RunStageMixin:
                 "changed code's values are checked again: %s", ", ".join(sorted(stand)))
             stand = {}
         if stand:
-            self._log.warning(
-                "[execute_reflect] the repair says these values are right as they are; FI keeps them and marks them "
-                "outside the range the plan expected: %s", "; ".join(f"{q} ({why[:120]})" for q, why in stand.items()))
-            standing = [v for v in implausible if _stand_quantity(v) in stand]
-            # Each stand is held to the places and values it was said of, so code that later gives another value there
-            # (another repair, an improve round, a redesign) is checked again.
-            in_force = self._in_force(state)
-            old = state.get("bounds_stand")
-            bounds_stand = {q: {"why": str(e.get("why") or ""), "at": sorted(_stood({"bounds_stand": {q: e}}))}
-                            for q, e in (old.items() if isinstance(old, dict) else ()) if isinstance(e, dict)}
-            for q, why in stand.items():
-                at = set((bounds_stand.get(q) or {}).get("at") or ()) | {
-                    _stand_key(v, in_force) for v in standing if _stand_quantity(v) == q}
-                bounds_stand[q] = {"why": why, "at": sorted(at)}
-            history.append({"iter": attempt_no, "returncode": rc,
-                            "patch_summary": "(values stand: " + ", ".join(sorted(stand)) + ")"})
-            out = {"bounds_stand": bounds_stand, "exec_reflect_history": history,
-                   **self._bounds_after_repairs(state, standing)}  # type: ignore[arg-type]
-            stood = {k for e in bounds_stand.values() for k in e.get("at") or ()}
-            if any(_stand_key(v, in_force) not in stood for v in implausible):
-                # Other findings are left as they are with no change to the code: this turn is a repair spent (whatever
-                # the turn was for), so a run that keeps them goes to the end of the repairs and no further.
-                out["exec_reflect_iter"] = iters + 1
-            elif (self.config.engine.execute_replicates > 1 and not state.get("result_json_trials")
-                  and len(state.get("result_json_replicates") or []) <= 1):
-                # The run's other seeds were not run while a repair was coming: the same code runs again, and its seeds
-                # with it. The rerun is a repair spent, so a value that changes on every run cannot rerun for ever.
-                out["exec_patch_pending"] = True
-                out["exec_reflect_iter"] = iters + 1
-            return out
+            return self._let_stand(state, stand, implausible, history, attempt_no)
 
         # A run whose figures merely overlap has a result that stands, so a
         # refusal, an empty answer or a redraw that is not Python leaves the

@@ -397,7 +397,8 @@ def issues_of(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def update_issues(record: dict[str, Any], problems: list[dict[str, Any]], n: int, version: str = "") -> None:
     """Fold one reading's problems (each with its ``fid``) into ``record["issues"]``: a new id is a new issue, a known id
-    is the same issue seen again, whatever it was called; an issue the reading does not flag is marked so. An issue that
+    is the same issue seen again, whatever it was called; an issue the reading does not flag is marked so, unless its own
+    test, run again on this version after the coding agent was given it, still fails (:func:`still_fails`). An issue that
     had been fixed and is flagged again is reopened (once more tried, within its own bound)."""
     issues = record.setdefault("issues", {})
     seen: set[str] = set()
@@ -441,9 +442,18 @@ def update_issues(record: dict[str, Any], problems: list[dict[str, Any]], n: int
     for fid, issue in issues.items():
         if fid in seen:
             continue
+        if still_fails(issue, version):
+            issue["readings"].append({"n": n, "status": "open", "version": version, "by": "its test"})
+            continue
         issue["readings"].append({"n": n, "status": "not flagged", "version": version})
         if issue["outcome"] in (OPEN, REOPENED):
             issue["outcome"] = GONE
+
+
+def still_fails(issue: dict[str, Any], version: str) -> bool:
+    """FI ran this open issue's own test again on this version of the code and its assertion still fails
+    (``Engine._test_what_the_agent_was_given``)."""
+    return bool(version) and issue.get("fails_on") == version and issue.get("outcome") in (OPEN, REOPENED)
 
 
 def _statement(group: list[dict[str, Any]]) -> str:

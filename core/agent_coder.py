@@ -191,6 +191,22 @@ def usage_of(reported: Any, turns: Any = None) -> dict[str, int]:
     return out
 
 
+def round_ended(entry: Any) -> bool:
+    """Whether a round of the record ended, whatever it left. A round is saved as ``started`` before the agent starts, so
+    one still marked so was cut off (FI was stopped while it ran): it left no work to judge."""
+    return isinstance(entry, dict) and entry.get("status") != "started"
+
+
+def last_round_ended(quest_root: Path | str) -> int:
+    """The number of the coding agent's last round that ended (:func:`round_ended`) in ``quest_root``; 0 when none did."""
+    try:
+        record = json.loads((Path(quest_root) / ".fi" / "agent_coder.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    rounds = (record.get("rounds") or []) if isinstance(record, dict) else []
+    return next((int(r.get("n") or 0) for r in reversed(rounds) if round_ended(r)), 0)
+
+
 def rounds_held(quest_root: Path | str) -> int:
     """How many rounds the coding agent's record in ``quest_root`` holds (0 with no readable record)."""
     try:
@@ -1000,12 +1016,20 @@ def evidence_settings(quest_root: Path | str) -> dict[str, str]:
     return {"code_writer_isolation": ISOLATION_UNVERIFIED, "code_writer_isolation_why": NO_ISOLATION_WHY}
 
 
+#: What the round after one that was cut off is told first: the agent's session may hold work of that round that never
+#: reached ``code/``.
+CUT_OFF_NOTE = ("Your last round was cut off because FI itself was stopped while you worked, so it was not judged and what you "
+                "did in it is lost. Work from the files in code/ as they are now.")
+
+
 # ---- the coder -----------------------------------------------------------------------------------------------------
 
 
 class AgentCoder:
     """One quest's coding agent: :meth:`write` once, then :meth:`continue_` with what FI's checks found, a bounded number
-    of times. Rounds are recorded in ``.fi/agent_coder.json`` before they start, so a crash cannot make a resume forget one.
+    of times. Rounds are recorded in ``.fi/agent_coder.json`` before they start, so a crash cannot make a resume forget one:
+    a round that was cut off uses one of the rounds, and is not the agent's last round in what is judged or told
+    (:meth:`last_ended`).
 
     ``owned`` names the files FI owns under ``code/`` beyond the fixed ones (:data:`FI_OWNED_FILES`,
     :data:`FI_OWNED_DIRS`); ``max_fixes`` is the number of :meth:`continue_` rounds allowed after a write and ``timeout_s``
@@ -1057,26 +1081,37 @@ class AgentCoder:
         tmp.write_text(json.dumps(record, indent=1, default=str) + "\n", encoding="utf-8")
         os.replace(tmp, path)
 
+    def _rounds(self) -> list[dict[str, Any]]:
+        return [r for r in self.load().get("rounds") or [] if isinstance(r, dict)]
+
+    def last_ended(self) -> dict[str, Any]:
+        """The record of the last round that ended (:func:`round_ended`): the one whose code is in ``code/``. ``{}`` when
+        none did."""
+        return next((r for r in reversed(self._rounds()) if round_ended(r)), {})
+
+    def cut_off(self) -> dict[str, Any] | None:
+        """The record of the last round when it was cut off (FI was stopped while it ran); ``None`` when it ended."""
+        rounds = self._rounds()
+        return rounds[-1] if rounds and not round_ended(rounds[-1]) else None
+
     @property
     def last_message(self) -> str:
-        """The agent's last message of the last round."""
-        rounds = self.load().get("rounds") or []
-        return str(rounds[-1].get("message") or "") if rounds else ""
+        """The agent's last message of the last round that ended."""
+        return str(self.last_ended().get("message") or "")
 
     def last_cheats(self) -> list[str]:
-        """Where the code of the last round reached outside its folder (that round was not kept); ``[]`` when it did not."""
-        rounds = self.load().get("rounds") or []
-        return [str(c) for c in (rounds[-1].get("cheats") or [])] if rounds and isinstance(rounds[-1], dict) else []
+        """Where the code of the last round that ended reached outside its folder (that round was not kept); ``[]`` when it
+        did not."""
+        return [str(c) for c in self.last_ended().get("cheats") or []]
 
     def last_not_kept(self) -> list[str]:
-        """Why the last round was not kept when its code did not reach outside its folder (it changed a file in ``code/``
-        FI cannot read); ``[]`` when there is no such reason."""
-        rounds = self.load().get("rounds") or []
-        return [str(c) for c in (rounds[-1].get("not_kept") or [])] if rounds and isinstance(rounds[-1], dict) else []
+        """Why the last round that ended was not kept when its code did not reach outside its folder (it changed a file in
+        ``code/`` FI cannot read); ``[]`` when there is no such reason."""
+        return [str(c) for c in self.last_ended().get("not_kept") or []]
 
     def rounds_made(self) -> int:
-        """The number of the last round the record holds (0 before the first write)."""
-        rounds = [r for r in self.load().get("rounds") or [] if isinstance(r, dict)]
+        """The number of the last round the record holds, one that was cut off included (0 before the first write)."""
+        rounds = self._rounds()
         return int(rounds[-1].get("n") or 0) if rounds else 0
 
     def fixes_made(self) -> int:
@@ -1186,10 +1221,9 @@ class AgentCoder:
         task_sha = _sha((task if same_task is None else same_task).encode("utf-8"))
         record = self.load()
         if record.get("write_done") and record.get("task_sha") == task_sha:
-            last = (record.get("rounds") or [{}])[-1]
             self._log.info("[implement] the coding agent already wrote this code (round 1 of %d, from the record)",
                            self.total_rounds)
-            return AgentResult(ok=True, round=1, message=str(last.get("message") or ""), replayed=True)
+            return AgentResult(ok=True, round=1, message=self.last_message, replayed=True)
         record = {"task": task, "task_sha": task_sha, "session_id": "", "fixes": 0, "write_done": False, "rounds": []}
         return await self._round(record, "write", task, session_id=None)
 
@@ -1207,10 +1241,11 @@ class AgentCoder:
         session = str(record.get("session_id") or "") or None
         # Files of the last round FI left out (a type it cannot read) are gone from the new copy: the agent is told, so
         # code that needed one is changed instead of failing on a missing file with no reason given.
-        last = (record.get("rounds") or [{}])[-1]
-        left_out = [str(r) for r in (last.get("left_out") or [])] if isinstance(last, dict) else []
+        left_out = [str(r) for r in self.last_ended().get("left_out") or []]
         if left_out:
             feedback = (feedback.rstrip() + "\n\n" + left_out_sentence(left_out)).strip()
+        if self.cut_off() is not None:
+            feedback = CUT_OFF_NOTE + "\n\n" + feedback
         prompt = ("FI ran its own checks on the code you left in code/ and they found this. FI's checks are the judge; "
                   "your own runs do not replace them.\n\n" + feedback.strip() + "\n\n"
                   "Fix the cause in code/ (change as little as you can, keep what works), run what you changed yourself, "
@@ -1281,6 +1316,11 @@ class AgentCoder:
                 with contextlib.suppress(OSError):
                     out[path.relative_to(folder).as_posix()] = _sha(path.read_bytes())
         return out
+
+    def code_stamp(self) -> str:
+        """One hash of the agent's own files in ``code/`` (FI's own files and what runs left there are not in it)."""
+        own = {rel: h for rel, h in self._hashes(self.code_dir).items() if not self._owned_rel(rel) and not is_scratch(rel)}
+        return _sha(json.dumps(own, sort_keys=True).encode("utf-8"))
 
     def _copy_diff(self, work: Path) -> list[str]:
         """The files the copy has that differ from ``code/``: created, removed or changed."""

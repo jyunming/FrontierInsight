@@ -353,6 +353,8 @@ async def test_a_524_keeps_the_short_budget(waits: list[float]) -> None:
     ({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "You exceeded your current quota"}}, {}, False),
     ({"error": {"type": "insufficient_quota"}}, {"Retry-After": "20"}, False),
     ({"error": "you have reached your monthly usage limit"}, {}, True),
+    ({"error": {"type": "api_error", "message": "you have reached your 5-hour usage limit"}}, {}, True),
+    ({"error": {"type": "api_error", "message": "you have reached your limit of 5 requests per minute"}}, {}, False),
     ({"error": {"message": "requests per minute exceeded; daily limit 1000"}}, {}, False),
 ])
 def test_which_429_is_a_used_up_quota(body: dict, headers: dict, used_up: bool) -> None:

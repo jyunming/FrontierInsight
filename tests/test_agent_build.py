@@ -137,9 +137,10 @@ def test_in_agent_mode_a_request_to_repair_code_is_a_report_and_asks_no_model(tm
         assert asked.value.node == node and asked.value.what
     assert client.calls == [], "no model was asked to repair the agent's code"
     # A request that writes no code (a reader, the plan, the outline, a speed-up) still goes to the model.
-    for node in ("code_review", "design", "implement_outline", "implement.finding_test", "improve"):
+    for node in ("code_review", "design", "implement_outline", "implement.finding_test", "code_review.finding_test",
+                 "improve"):
         assert asyncio.run(eng._chat("read it", node=node)) == "ok"
-    assert len(client.calls) == 5
+    assert len(client.calls) == 6
 
 
 def test_in_chat_mode_every_request_goes_to_the_model_as_before(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
@@ -331,6 +332,133 @@ def test_after_the_freeze_the_agent_gets_one_round_then_the_failure_stands(tmp_p
                                              sent_back, {}))
     assert "exec_give_up_reason" not in kept and kept["exec_patch_pending"] is True
     assert len(agent.prompts) == 2
+
+
+def _beyond_state(**more: Any) -> dict[str, Any]:
+    """A run that gave its results, with one value outside the range the plan expected (its estimate, no physical bound)."""
+    return {"design": {"result_assertions": [{"path": "rate", "min": 2.0, "max": 3.0, "unit": "", "reason": "an estimate"},
+                                             {"path": "share", "min": 0, "max": 1, "unit": "", "reason": "an estimate"}]},
+            "result_json": {"rate": 1.9996, "share": 0.5}, "exec_reflect_history": [],
+            "exec_result": {"returncode": 0, "stdout_tail": "x" * 1200 + " RESULT_JSON: {}", "stderr_tail": ""}, **more}
+
+
+def _after_the_freeze(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: _Agent) -> Engine:
+    eng = _engine(tmp_path, agent=agent)
+    eng.config.engine.execute_replicates = 1
+    _first_write(eng, agent)
+    monkeypatch.setattr(ab._frozen, "load", lambda _root: {"frozen": True})
+    return eng
+
+
+def _kept_marked(eng: Engine) -> str:
+    return json.dumps(json.loads((eng.quest_root / "needs" / "RESULT_CHECK.json").read_text(encoding="utf-8")).get("kept_bound_breaks"))
+
+
+def test_a_value_outside_the_plans_estimate_reaches_the_agent_by_name_and_stands_when_it_says_so(tmp_path: Path,
+                                                                                               monkeypatch) -> None:  # noqa: ANN001
+    """A live study's agent was sent the end of the message only, without the value's name or range; it changed nothing and
+    the whole study ran again on the same code."""
+    agent = _Agent([_write(1), lambda _code: None],
+                   says=["done", "I checked it.\n\n- `VALUE_STANDS: rate - the longer pipe loses more heat on the way`"])
+    eng = _after_the_freeze(tmp_path, monkeypatch, agent)
+    state = _beyond_state()
+    patch = asyncio.run(eng._node_execute_reflect(state))
+    assert "rate = 1.9996 violates" in agent.prompts[1] and "[2, 3]" in agent.prompts[1]
+    assert "VALUE_STANDS:" in agent.prompts[1] and "values_stand" not in agent.prompts[1]
+    assert patch["bounds_stand"]["rate"]["why"] == "the longer pipe loses more heat on the way"
+    assert not patch.get("exec_patch_pending") and not patch.get("exec_give_up_reason")
+    assert eng._route_after_execute_reflect({**state, **patch}) == "proceed", "the study is not run again"
+    assert "rate" in _kept_marked(eng)
+
+
+def test_an_agent_that_changes_nothing_and_says_nothing_does_not_make_the_study_run_again(tmp_path: Path,
+                                                                                         monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), lambda _code: None], says=["done", "Nothing to change."])
+    eng = _after_the_freeze(tmp_path, monkeypatch, agent)
+    state = _beyond_state()
+    patch = asyncio.run(eng._node_execute_reflect(state))
+    assert not patch.get("exec_patch_pending") and not patch.get("exec_give_up_reason") and "bounds_stand" not in patch
+    after = {**state, **patch}
+    assert eng._route_after_execute_reflect(after) == "proceed" and not eng._run_has_no_result(after)
+    assert "rate" in _kept_marked(eng), "the value is marked as outside the range the plan expected"
+
+
+def test_a_value_still_outside_the_range_after_the_agents_repair_is_kept_and_marked(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), _write(2)], says=["done", "VALUE_STANDS: rate - right\nI also corrected a unit."])
+    eng = _after_the_freeze(tmp_path, monkeypatch, agent)
+    state = _beyond_state()
+    patch = asyncio.run(eng._node_execute_reflect(state))
+    assert patch["exec_patch_pending"] is True and "bounds_stand" not in patch, "changed code runs, and is checked again"
+    later = {**state, **patch, "exec_patch_pending": False}
+    last = asyncio.run(eng._node_execute_reflect(later))
+    assert len(agent.prompts) == 2 and not last.get("exec_give_up_reason") and not last.get("exec_patch_pending")
+    after = {**later, **last}
+    assert eng._route_after_execute_reflect(after) == "proceed" and not eng._run_has_no_result(after)
+    assert "rate" in _kept_marked(eng)
+
+
+def test_a_value_beyond_its_physical_bound_does_not_stand_on_the_agents_word(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), lambda _code: None], says=["done", "VALUE_STANDS: share - it is right"])
+    eng = _after_the_freeze(tmp_path, monkeypatch, agent)
+    state = _beyond_state(result_json={"rate": 2.7, "share": 1.5})
+    state["design"]["protocol"] = {"metrics": [{"id": "share", "range": {"min": 0, "max": 1, "physical": True}}]}
+    patch = asyncio.run(eng._node_execute_reflect(state))
+    assert "bounds_stand" not in patch and "share" not in patch["result_json"], "it is left out of the results"
+    assert patch["result_json"]["rate"] == 2.7 and not patch.get("exec_patch_pending")
+
+
+def test_one_value_said_to_be_right_does_not_let_another_beyond_its_physical_bound_through(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), lambda _code: None], says=["done", "VALUE_STANDS: rate - right\nVALUE_STANDS: share - right"])
+    eng = _after_the_freeze(tmp_path, monkeypatch, agent)
+    state = _beyond_state(result_json={"rate": 1.9996, "share": 1.5})
+    state["design"]["protocol"] = {"metrics": [{"id": "share", "range": {"min": 0, "max": 1, "physical": True}}]}
+    patch = asyncio.run(eng._node_execute_reflect(state))
+    assert "share" not in patch["result_json"] and patch["result_json"]["rate"] == 1.9996
+    assert list(patch["bounds_stand"]) == ["rate"] and "rate" in _kept_marked(eng)
+    assert eng._route_after_execute_reflect({**state, **patch}) == "proceed", "the same code is not run again"
+
+
+def test_seeds_that_waited_for_the_agents_repair_are_run_once_when_none_comes(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), lambda _code: None], says=["done", "Nothing to change."])
+    eng = _after_the_freeze(tmp_path, monkeypatch, agent)
+    eng.config.engine.execute_replicates = 3
+    state = _beyond_state(result_json_replicates=[])
+    patch = asyncio.run(eng._node_execute_reflect(state))
+    after = {**state, **patch}
+    assert patch["exec_patch_pending"] is True and not eng._repair_budget_left(after), "the run that follows is the last: its seeds run"
+    last = asyncio.run(eng._node_execute_reflect({**after, "exec_patch_pending": False}))
+    assert not last.get("exec_patch_pending") and not last.get("exec_give_up_reason") and len(agent.prompts) == 2
+
+
+def test_a_value_beyond_its_physical_bound_is_left_out_of_the_run_that_brings_the_other_seeds(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), lambda _code: None], says=["done", "Nothing to change."])
+    eng = _after_the_freeze(tmp_path, monkeypatch, agent)
+    eng.config.engine.execute_replicates = 3
+    results = {"rate": 2.7, "share": 1.5}
+    state = _beyond_state(result_json=dict(results), result_json_replicates=[])
+    state["design"]["protocol"] = {"metrics": [{"id": "share", "range": {"min": 0, "max": 1, "physical": True}}]}
+    patch = asyncio.run(eng._node_execute_reflect(state))
+    assert patch["exec_patch_pending"] is True
+    again = {**state, **patch, "exec_patch_pending": False, "result_json": dict(results),  # the same code gives it again
+             "result_json_replicates": [dict(results) for _ in range(3)]}
+    last = asyncio.run(eng._node_execute_reflect(again))
+    assert "share" not in last["result_json"] and last["result_json"]["rate"] == 2.7
+    assert all("share" not in r for r in last["result_json_replicates"])
+
+
+def test_a_numeric_warning_beside_a_value_outside_the_range_is_not_passed_over(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    agent = _Agent([_write(1), lambda _code: None], says=["done", "Nothing to change."])
+    eng = _after_the_freeze(tmp_path, monkeypatch, agent)
+    eng.config.engine.numeric_warnings = "block"
+    state = _beyond_state()
+    state["exec_result"]["numeric_warnings"] = [{"kind": "runtime", "text": "overflow encountered in exp"}]
+    patch = asyncio.run(eng._node_execute_reflect(state))
+    assert patch.get("exec_patch_pending") is True, "the warning keeps the repair it had before"
+
+
+def test_the_values_an_agent_says_are_right_are_read_from_its_last_message() -> None:
+    assert ab._agent_stands("Done.\n* VALUE_STANDS: `a` - b is long\nvalue_stands: c: small\nVALUE_STANDS: d\n") == {
+        "a": "b is long", "c": "small"}
 
 
 def test_the_improve_loop_does_not_run_on_the_agents_code(tmp_path: Path) -> None:
@@ -941,6 +1069,39 @@ def test_a_round_that_fixes_one_shown_fault_while_another_is_shown_is_progress_a
     assert "the interval of F-b is the wrong one" in told and "def test_F_b" in told and "F-a" not in told
     rounds = ac.AgentCoder(eng.quest_root, agent).load()["rounds"]
     assert rounds[1]["newly_passed"] == ["finding F-a"]
+
+
+def _with_finding_gate(eng: Engine, records: dict[int, list[dict[str, Any]]], ends: list[bool]) -> Callable[..., Any]:
+    """The reading's part of the checks as the engine makes it: what is shown and not repaired is handed over."""
+    async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> Any:
+        value = int((eng.quest_root / "code" / "experiment.py").read_text(encoding="utf-8").split("value = ")[1].split()[0])
+        record = {"issues": {i["id"]: i for i in records[value]}}
+        eng._log.warning("[plan] a line about the plan alone")
+        ends.append(bool(getattr(eng, "_no_agent_round_after", False)))
+        (eng.quest_root / ".fi" / "code_review.json").write_text(json.dumps(record), encoding="utf-8")
+        eng._findings_to_agent([i for i in record["issues"].values() if i["outcome"] == "open"])
+        (eng.quest_root / ".fi" / "code_review.json").write_text(json.dumps(record), encoding="utf-8")
+        return None, None, False
+    return gate
+
+
+def test_shown_faults_go_to_the_agent_in_one_round_and_one_it_does_not_repair_stops_nothing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = _Agent([_write(1), _write(2)], says=["done", "I do not see the fault"])
+    eng = _engine(tmp_path, agent=agent)
+    _no_code_checks(monkeypatch)
+    both = [_issue("F-a", True, "open"), _issue("F-b", True, "open")]
+    ends: list[bool] = []
+    monkeypatch.setattr(eng, "_gate_pass", _with_finding_gate(eng, {1: both, 2: both}, ends))
+    _first_write(eng, agent)
+    out = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
+    assert out == (None, None, False), "a fault only another model sees is written down, and the study goes on"
+    assert len(agent.prompts) == 2 and ends == [False, False, True]
+    told = agent.prompts[1]
+    assert "the interval of F-a is the wrong one" in told and "the interval of F-b is the wrong one" in told
+    assert "a line about the plan alone" not in told
+    left = json.loads((eng.quest_root / ".fi" / "code_review.json").read_text(encoding="utf-8"))["issues"]
+    assert {i["outcome"] for i in left.values()} == {"not repaired"}
 
 
 def test_a_for_loop_over_literals_in_the_agents_code_is_a_note_not_a_difference_sent_back(tmp_path: Path,
@@ -2103,21 +2264,22 @@ def test_a_reading_and_a_known_answer_left_together_end_together(tmp_path: Path,
     assert out == (None, None, False) and seen == [False, False, True]
 
 
-def test_a_pass_that_still_finds_a_measured_fault_after_a_reading_stops_as_before(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+def test_a_measured_fault_found_after_a_reading_gets_its_round_then_stops(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """The agent had not been given the measured fault, so it is sent once; a round that leaves it ends the study."""
     agent = _Agent([_write(1), _write(1)])
     eng = _engine(tmp_path, agent=agent)
     monkeypatch.setattr("core.code_checks.check_code", _verdicts_by_value({1: {"grid_keys": False}}))
 
     async def gate(state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[Any, Any, bool]:
-        if getattr(eng, "_no_agent_round_after", False):
+        if getattr(eng, "_no_agent_round_after", False) or "grid_keys" in eng._settled_readings:
             await eng._chat("repair the script so the check passes", node="implement_seed")  # a measured one asks again
-        await eng._chat("repair the setting names", node="execute_reflect")
-        raise AssertionError("unreachable")
+        raise RepairForAgent("execute_reflect", "grid_keys")  # as Engine._static_gate names the check that asked
 
     monkeypatch.setattr(eng, "_gate_pass", gate)
     _first_write(eng, agent)
     stop, _code, _r = asyncio.run(eng._agent_build({}, "python", {}, eng.quest_root / "code" / "experiment.py"))
     assert "made no check of FI's pass that failed before" in stop["exec_result"]["cannot_repair"]
+    assert len(agent.prompts) == 3 and "uses the seed FI gives it" in agent.prompts[2]
 
 
 @pytest.mark.parametrize("seconds, status_is_warned", [(0, True), (ab.TOTAL_S + 5, True)])

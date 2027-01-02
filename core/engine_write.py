@@ -1869,6 +1869,12 @@ class WriteStageMixin:
                              "ran, its instructions are for the writer):\n" + notes[:_CLAIM_NOTES_CHARS] +
                              ("\n(the notes go on; what is missing here is not shown, not wrong)"
                               if len(notes) > _CLAIM_NOTES_CHARS else ""))
+        try:
+            before = _asked_points.said_before(self._commission_data()) if self._commissioned() else ""  # type: ignore[attr-defined]
+        except (OSError, ValueError):
+            before = ""
+        if before:
+            method_block += "\n\n" + before
         prompt = self._prompts["claim_check"].substitute(
             topic=state["topic"],
             evidence_block=evidence_block,

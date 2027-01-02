@@ -265,6 +265,82 @@ def test_a_round_that_keeps_being_cut_short_still_ends() -> None:
     assert "round_starts" in cr.carried({"round_starts": 3}), "the count survives a new version of the code"
 
 
+# --- a finding given to a coding agent is judged by its own test ----------------------------------------------------------
+
+
+class _AgentsCode(_Script):
+    """The reader of a coding agent's code: it names the finding in its first reading only. The finding's test asks for a
+    quality of 2."""
+
+    async def chat(self, messages, **kw):  # noqa: ANN001
+        if "# A Test That Shows One Finding" in messages[-1]["content"]:
+            self.test_prompts.append(messages[-1]["content"])
+            return ("```python\nimport simulate\n\n\ndef test_quality():\n    got = simulate.run_cell({'m': 1})\n"
+                    "    assert got['quality'] == 2.0, 'the damping is ignored'\n```")
+        return await super().chat(messages, **kw)
+
+
+SECOND = {**HEADLINE_FINDING, "where": "experiment.py:2", "what": "the result is left empty", "quantity": "other"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("left, also, outcome, given_again", [
+    ("# E1\ndef run_cell(cell):\n    return {'quality': 2.0}\n", [], "fixed", False),
+    ("# E1\ndef run_cell(cell):\n    return {'quality': 1.0}\n\n\ndef unrelated():\n    return 3\n", [], "open", True),
+    ("# E1\ndef run_cell(cell):\n    return {'quality': 1.0}\n\n\ndef unrelated():\n    return 3\n", [SECOND], "open", True),
+    ("# E1\ndef run_cell(cell, steps):\n    return {'quality': 2.0}\n", [], "no longer flagged", False),
+], ids=["repaired", "not repaired and not named again", "not repaired, another named", "its test cannot run any more"])
+async def test_what_the_agent_was_given_is_closed_by_its_test_and_not_by_the_next_readings_silence(
+        tmp_path: Path, left: str, also: list[dict[str, Any]], outcome: str, given_again: bool) -> None:
+    from core.agent_build import RepairForAgent
+
+    engine = _engine(tmp_path)
+    engine._repairs_go_to = "agent"
+    script = _AgentsCode(lambda n, code: [HEADLINE_FINDING] if n == 1 else also)
+    engine._client = script
+    with pytest.raises(RepairForAgent):
+        await engine._code_review_gate(WITH_PLAN)
+    (fid,) = cr.load(engine.quest_root)["issues"]
+    (engine.quest_root / "code" / "simulate.py").write_text(left, encoding="utf-8")  # the agent's round
+    if given_again:
+        with pytest.raises(RepairForAgent):
+            await engine._code_review_gate(WITH_PLAN)
+    else:
+        assert await engine._code_review_gate(WITH_PLAN) is None
+    record = cr.load(engine.quest_root)
+    issue = record["issues"][fid]
+    assert issue["outcome"] == outcome and len(script.prompts) == 2
+    assert "quality_factor ignores the damping" in script.prompts[1].split("# Findings still open", 1)[1], "asked about it"
+    assert (issue.get("fixed_by") == "the coding agent") is (outcome == "fixed")
+    assert issue["readings"][-1]["status"] == ("open" if given_again else "not flagged")
+    assert (fid in [p.get("fid") for p in record["problems"]]) is given_again
+    if given_again:
+        engine._no_agent_round_after = True  # the agent has no round left: written down, and tested before the paper
+        assert await engine._code_review_gate(WITH_PLAN) is None
+        assert cr.load(engine.quest_root)["issues"][fid]["outcome"] == "not repaired"
+        from core import code_findings
+        assert fid in [i["id"] for i in code_findings.shown_open(cr.load(engine.quest_root))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runs, outcome", [
+    (["fail", "error"], "open"), (["error", "fail"], "open"), (["fail", "pass"], "fixed"), (["error", None], "open"),
+    ([None, None], "open")])
+async def test_one_failing_run_of_the_test_is_not_hidden_by_an_error_in_the_other(tmp_path: Path, runs: list[Any], outcome: str) -> None:
+    engine = _engine(tmp_path)
+    left = list(runs)
+
+    async def rerun(*_a: Any, **_k: Any) -> Any:
+        status = left.pop(0)
+        return fr.TestRun(status, "d") if status else None
+
+    engine._rerun_finding_test = rerun  # type: ignore[method-assign,assignment]
+    issue = {"id": "F-1", "outcome": "open", "test": "t.py", "given_on": "v1"}
+    await engine._test_what_the_agent_was_given({"issues": {"F-1": issue}}, "v2", None)
+    assert issue["outcome"] == outcome and left == []
+    assert (issue.get("fails_on") == "v2") is ("fail" in runs and outcome == "open"), "only an assertion keeps it open"
+
+
 # --- the last reading is for the version that will run --------------------------------------------------------------------
 
 

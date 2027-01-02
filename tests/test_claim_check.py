@@ -11,6 +11,8 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
+
 from core.config import (
     Config, EngineConfig, ExecutionConfig, KnowledgeConfig,
     OutputConfig, ProviderConfig,
@@ -136,6 +138,30 @@ def test_the_claim_check_is_given_what_fi_told_the_writer(tmp_path: Path) -> Non
     asyncio.run(eng._node_claim_check(state))  # type: ignore[arg-type]
     given = seen[0].split("WHAT FI TOLD THE WRITER ABOUT THIS STUDY (FI's own record", 1)[1]
     assert "flow at zero slope" in given and "fixes no number for it" in given
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_the_claim_check_is_given_what_the_commission_says_was_known_beforehand(tmp_path: Path, ordered: bool) -> None:
+    """A paper said, as it was asked to, that a pilot had been seen before the rules were fixed; the check never saw who said
+    so and called it unsupported, and the sentence was taken out."""
+    eng = _engine(tmp_path)
+    eng._commissioned = lambda: ordered  # type: ignore[method-assign]
+    eng._commission_data = lambda: {  # type: ignore[method-assign]
+        "scope": "Speeds below 2 are left out, because the pump stalls there.",
+        "success": [{"condition": "the paper discloses what was known", "verify": "it says that a pilot was seen first"}]}
+    seen: list[str] = []
+
+    async def chat(prompt: str, *, node: str = "") -> str:  # noqa: ARG001
+        seen.append(prompt)
+        return json.dumps({"claims": [], "summary": ""})
+    eng._chat = chat  # type: ignore[assignment,method-assign]
+    state = {"topic": "t", "paper_md": _paper(tmp_path), "analysis": {}, "result_json": {"q": 2.1}, "literature": []}
+    asyncio.run(eng._node_claim_check(state))  # type: ignore[arg-type]
+    head, _, given = seen[0].partition("WHAT WAS SAID OF THE STUDY BEFORE IT RAN")
+    assert bool(given) is ordered
+    if ordered:
+        assert "a pilot was seen first" in given and "because the pump stalls there" in given
+        assert "never for what the study did or found" in given
 
 
 def test_claim_check_citation_without_valid_index_is_unsupported(tmp_path: Path) -> None:

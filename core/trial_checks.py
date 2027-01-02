@@ -1051,9 +1051,9 @@ def _draw_weights(cells: list[dict[str, Any]], protocol: dict[str, Any] | None, 
         return None
     drawn: dict[Any, list[tuple[str, int]]] = {}
     for c in cells:
-        ids = sorted(_ran(c))
+        ids, seeds = sorted(_ran(c)), rec.seeds_of(c)
         for i, t in enumerate(ids):
-            drawn.setdefault(_pv._draw_key(rec, c, ids, i), []).append((str(c.get("key")), t))
+            drawn.setdefault(_pv._draw_key(seeds, c, ids, i), []).append((str(c.get("key")), t))
     out: dict[str, dict[int, float]] = {}
     for users in drawn.values():
         for key, t in users:

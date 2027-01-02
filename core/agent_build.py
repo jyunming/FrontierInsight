@@ -17,7 +17,11 @@ model again. In agent mode the code is the agent's (:mod:`core.agent_coder`, the
   round that broke a check is followed by another round that is not progress, except that a round stopped at its time
   limit (the agent's task states it) is not judged so: it gets the next round, told that it was stopped, within the rounds
   and :data:`TOTAL_S` (checked before a round starts). A round that left no script fails only :data:`CODE_WRITTEN`, so
-  the round that writes the script has made progress even when its first run fails. FI does not undo a round: its checks
+  the round that writes the script has made progress even when its first run fails. Only a round that ended is judged: one
+  that was cut off (FI was stopped while it ran) left no work, so a resumed quest gives the agent the same findings again as
+  the next round (:meth:`AgentBuildMixin._give_again`), and the rounds still bound it. And no progress is said only of what
+  the agent was given: a fault seen for the first time is sent while a round is left (:func:`first_seen`). FI does not undo a
+  round: its checks
   judge the code the last round left. The agent's own account counts for nothing: the code is accepted only when FI's
   checks pass it, and a stop says which check did not. A round that changes how the code is laid out (one script or
   two, the function simulate.py gives) goes back to the run step, which sets up again for it (:data:`LAYOUT_CHANGED`);
@@ -34,12 +38,13 @@ the run log's lines are passed with their numbers taken out (:func:`without_numb
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable
 
 from . import agent_coder as _agent_coder
 from . import agent_scope as _agent_scope
@@ -63,6 +68,9 @@ MIN_ROUND_S = 120
 TOTAL_S = 45 * 60
 #: Rounds of the agent after the protocol is frozen (a failure of the study's own run).
 AFTER_FREEZE_ROUNDS = 1
+#: How the agent's last message says that a value outside the range the plan expected is right as it is, one line for each:
+#: ``VALUE_STANDS: <name> - <why>``.
+VALUE_STANDS = "VALUE_STANDS:"
 
 #: The model requests that write or repair the experiment's code. In agent mode none is made.
 CODE_WRITING_NODES = frozenset({
@@ -85,6 +93,9 @@ _SITE = {
 #: The request a judge's "the first version is wrong" makes in agent mode (core/engine_code.py::_second_version_gate): a
 #: repair, so refused and reported to the agent (:func:`writes_code`).
 SECOND_VERSION_REPAIR = "second_impl.repair"
+#: The node a fault another model found is handed to the agent under, and how each one is named among a round's checks.
+FINDING_REPAIR = "implement.finding_repair"
+FINDING = "finding "
 
 
 #: The check that the round left the analysis script in the folder. Its own check, not ``run``: a round that writes the
@@ -127,6 +138,8 @@ def check_words(check: str) -> str:
     check before the run ``before_run:<check>``), in plain words."""
     if check.startswith(BEFORE_RUN + ":"):
         return _CHECK_WORDS.get(check.split(":")[1]) or _CHECK_WORDS[BEFORE_RUN]
+    if check.startswith(FINDING):
+        return f"a fault another model found in the code ({check[len(FINDING):]})"
     base, _, about = check.partition(":")
     if about and base in _SITE:
         return f"{_SITE[base]} ({about})"
@@ -232,8 +245,6 @@ def before_run_check(check: Any, finding: str = "") -> str:
     fingerprint of the finding with its numbers and spacing set aside. One check can find one fault after another (the
     first of several functions still FI's stub): a round that fixes the one it was sent and meets the next has made
     progress, and the same finding again has not. ``before_run`` alone for a check that does not name itself."""
-    import hashlib
-
     if not check:
         return BEFORE_RUN
     said = " ".join(without_numbers(str(finding or "")).split())
@@ -295,6 +306,24 @@ def compare_rounds(earlier: list[tuple[int, dict[str, bool | None]]], now: dict[
     out["newly_failed"] = sorted(c for c, v in best.items() if v is True and now.get(c) is False)
     out["still_broken"] = sorted(c for c in now if now[c] is False and any(r[1].get(c) is True for r in earlier))
     return out
+
+
+def first_seen(earlier: list[tuple[int, dict[str, bool | None]]], now: dict[str, bool | None]) -> list[str]:
+    """The checks failing ``now`` that no ``earlier`` round was judged on: faults the agent was never given, so not ones it
+    failed to fix. One that passed in an earlier round is not among them (the agent broke it), nor one it was given under
+    the other name of the same check (:func:`_fault_name`)."""
+    judged = {_fault_name(c) for _n, r in earlier for c, v in r.items() if v is not None}
+    return sorted(c for c, v in now.items() if v is False and _fault_name(c) not in judged)
+
+
+def _fault_name(check: str) -> str:
+    """One name for a check that the gate and FI's list of the code's faults name differently: a known answer the gate sends
+    back (``implement_oracle:<check>``) is ``known_answers:<check>`` in the list, a static check's request
+    (``execute_reflect:<check>``) is ``<check>`` there."""
+    node, _, about = check.partition(":")
+    if about and node == ORACLE_NODE:
+        return f"known_answers:{about}"
+    return about if about and node == "execute_reflect" else check
 
 
 def verdict_files(details: Any) -> set[str]:
@@ -402,7 +431,7 @@ def repair_cycle_s(quest_root: Path, *, repairs_only: bool = False) -> float:
 def note_judgement(quest_root: Path, *, claimed: str, found: list[str], passed: bool, after_freeze: bool = False,
                    checks: dict[str, bool | None] | None = None, compared: dict[str, Any] | None = None,
                    fi_own: list[str] | None = None, checks_done: bool = False) -> None:
-    """FI's judgement of the code the last round left, beside what the agent said of it (``.fi/agent_coder.json``):
+    """FI's judgement of the code the last round that ended left, beside what the agent said of it (``.fi/agent_coder.json``):
     ``claimed`` is the agent's last message, ``found`` what FI's checks found; ``checks`` each check's result
     (recorded as ``checks`` and the list ``passed``), ``compared`` the comparison with the best earlier round
     (:func:`compare_rounds`: ``compared_with``, ``newly_passed``, ``newly_failed``); ``fi_own`` the findings about a
@@ -410,9 +439,10 @@ def note_judgement(quest_root: Path, *, claimed: str, found: list[str], passed: 
     against its progress). ``checks_done``: the judgement is made right after all FI's checks of the round (it stamps the
     seconds they took, ``checks_s``)."""
     data = _record(quest_root)
-    rounds = [r for r in data.get("rounds") or [] if isinstance(r, dict)]
+    rounds = [r for r in data.get("rounds") or [] if _agent_coder.round_ended(r)]
     if not rounds:
         return
+    rounds[-1].pop("settled", None)  # of an earlier judgement of this same round
     rounds[-1]["claimed"] = claimed[-600:]
     ended = rounds[-1].get("ended_at")
     if checks_done and "checks_s" not in rounds[-1] and isinstance(ended, (int, float)):
@@ -451,27 +481,48 @@ def _saved_checks(r: dict[str, Any]) -> dict[str, bool | None] | None:
     return {**checks, CODE_WRITTEN: True}
 
 
-def note_gate_end(quest_root: Path, outcome: str) -> None:
+def note_gate_end(quest_root: Path, outcome: str, settled: list[str] | None = None) -> None:
     """What the known-answer gate's own end did after the last round made no progress (``gate_end`` in that round's record,
-    beside the round's judgement, which it does not replace)."""
+    beside the round's judgement, which it does not replace). ``settled``: the readings that pass wrote down
+    (:func:`settled_readings`)."""
     data = _record(quest_root)
-    rounds = [r for r in data.get("rounds") or [] if isinstance(r, dict)]
+    rounds = [r for r in data.get("rounds") or [] if _agent_coder.round_ended(r)]
     if rounds:
         rounds[-1]["gate_end"] = outcome
+        if settled:
+            rounds[-1]["settled"] = list(settled)
         _save_record(quest_root, data)
+
+
+def settled_readings(quest_root: Path, before: int) -> frozenset[str]:
+    """The checks resting on FI's reading of the code (:func:`reading_check`) that a pass after a round before ``before``
+    wrote down without ending the study, when it then found a fault the agent had not been given. They stay written down in
+    the judgements that follow: asked about first again, they would hide whether that fault is repaired."""
+    return frozenset(str(c) for r in _record(quest_root).get("rounds") or []
+                     if _agent_coder.round_ended(r) and int(r.get("n") or 0) < before for c in r.get("settled") or [])
+
+
+def reading_check(check: str) -> str:
+    """The bare name of a check named with what it stands for (``before_run:<check>:<what it found>``,
+    ``execute_reflect:<check>``)."""
+    parts = check.split(":")
+    return parts[1] if parts[0] in (BEFORE_RUN, "execute_reflect") and len(parts) > 1 else parts[0]
 
 
 def is_reading(check: str) -> bool:
     """``check`` (a name of the ``checks`` of one judgement) rests only on FI's reading of the code, not on a measurement:
     the source is the one each check states where it is defined (``SOURCE`` of the static checks and of the protocol
     check, :mod:`core.stop_power`), never a list here. The name may carry what it stands for (``before_run:<check>:<what it
-    found>``, ``execute_reflect:<check>``); a check whose source is not stated counts as measured."""
+    found>``, ``execute_reflect:<check>``); a check whose source is not stated counts as measured. A fault another model
+    found is that model's reading, and so is the test that shows it: one the agent did not repair is written down, and its
+    test is run again on the code that gave the results (:mod:`core.code_review`), as with the chat writer's code."""
     from . import protocol_check as _protocol_check
     from . import stop_power as _stop_power
     from .static_checks import static_checks
 
-    parts = check.split(":")
-    key = parts[1] if parts[0] in (BEFORE_RUN, "execute_reflect") and len(parts) > 1 else parts[0]
+    if check == FINDING_REPAIR or check.startswith(FINDING):
+        return True
+    key = reading_check(check)
     source = _protocol_check.SOURCE if key == "protocol" else next((m.SOURCE for n, m, _ in static_checks() if n == key), None)
     return source is not None and not _stop_power.may_stop(source)
 
@@ -484,10 +535,11 @@ def _gate_check(name: str) -> bool:
 
 def judged_rounds(quest_root: Path) -> list[tuple[int, dict[str, bool | None]]]:
     """``(round, checks)`` of every round of the record FI's checks judged before the run, in order (a round saved by an
-    older FI whose checks cannot be read as this code names them is left out, :func:`_saved_checks`)."""
+    older FI whose checks cannot be read as this code names them is left out, :func:`_saved_checks`, and so is one that was
+    cut off, which an older FI judged on the code of the round before it)."""
     out = []
     for r in _record(quest_root).get("rounds") or []:
-        if isinstance(r, dict) and isinstance(r.get("checks"), dict):
+        if _agent_coder.round_ended(r) and isinstance(r.get("checks"), dict):
             checks = _saved_checks(r)
             if checks is not None:
                 out.append((int(r.get("n") or 0), checks))
@@ -522,6 +574,12 @@ def stopped_note(seconds: float) -> str:
 
 def after_freeze_rounds(quest_root: Path) -> int:
     return sum(1 for r in _record(quest_root).get("rounds") or [] if isinstance(r, dict) and r.get("after_freeze"))
+
+
+def repair_cut_off_after_freeze(quest_root: Path) -> bool:
+    """The last round is the one for a failure of the study's own run, and it was cut off (FI was stopped while it ran)."""
+    last = next((r for r in reversed(_record(quest_root).get("rounds") or []) if isinstance(r, dict)), {})
+    return bool(last.get("after_freeze")) and not _agent_coder.round_ended(last)
 
 
 def fixes_before_the_run(quest_root: Path) -> int:
@@ -728,7 +786,7 @@ class AgentBuildMixin:
             if issue.get("demonstrated") is not True or issue.get("plan_conflict"):
                 continue
             still = _issues.flagged_now(issue)
-            checks[f"finding {issue.get('id')}"] = not still
+            checks[f"{FINDING}{issue.get('id')}"] = not still
             if not still:
                 continue
             test = str(issue.get("test") or "")
@@ -746,17 +804,19 @@ class AgentBuildMixin:
             found.append(text)
 
     async def _gate_end_without_a_round(self, state: Any, py: Any, exec_env: Any, seed_path: Path, used: int,
-                                        failing: list[str]) -> tuple[Any, str | None, bool] | None:
+                                        failing: list[str]) -> tuple[
+            tuple[Any, str | None, bool] | None, list[str], dict[str, bool | None]]:
         """The known-answer gate run again on the code the agent's last round left, with no repair left to ask for: its own
         end decides the checks still failing (FI's referee, then on with each marked unconfirmed, or a commissioned study
-        handed back). ``(the stop or None, the script as the gate left it, whether the gate rewrote it)``; None when the
-        gate still asked for a repair (the caller stops as before). The round's own judgement stays in the record; what
-        the gate's end did is added to it (``gate_end``).
+        handed back). ``((the stop or None, the script as the gate left it, whether the gate rewrote it), [], {})``; when
+        the gate still found a fault in the code, ``(None, what it found, {its check: False})``, and the caller sends it to
+        the agent if it was never given it, else stops. The round's own judgement stays in the record; what the gate's end
+        did is added to it (``gate_end``).
 
         When some of ``failing`` rest only on FI's reading of the code (:func:`is_reading`), the whole gate pass is made
         again with no round after it: each such finding is then written down with what it rests on, as it is with the chat
         writer's code (:mod:`core.stop_power`), the paper and QUALITY.md say it, and the study goes on; the known-answer
-        checks end as above. Anything measured that the pass still finds ends the study as before."""
+        checks end as above. Anything measured that the pass still finds is a fault of the code, as above."""
         readings = [c for c in failing if is_reading(c)]
         self._log.warning(  # type: ignore[attr-defined]
             "[implement] the coding agent's last round fixed none of the checks still failing (%s), and nothing else "
@@ -769,34 +829,34 @@ class AgentBuildMixin:
                 "rests only on FI's reading of the code is written down and the study goes on"),
             "; ".join(check_words(c) for c in failing if c not in (ORACLE_NODE, "known_answers")) or "the gate")
         if "protocol" in readings:
-            from . import protocol_check as _protocol_check
-
-            differences = _protocol_check.check_repairable(self._protocol_of(state), self._scripts_on_disk())  # type: ignore[attr-defined]
-            if differences:
-                self._stop_for_protocol(differences)  # type: ignore[attr-defined]
+            self._write_down_protocol_reading(state)
         before = seed_path.read_text(encoding="utf-8") if seed_path.is_file() else ""
         package_before = self._package_snapshot()  # type: ignore[attr-defined]
         self._pending_return = None  # a hand-back of this run of the gate only (:meth:`_returned_stop`)
+        found: list[str] = []
+        checks: dict[str, bool | None] = {}
+
+        async def gate_alone() -> tuple[Any, str | None, bool]:
+            return None, await self._oracle_gate(state, py, exec_env, seed_path), False  # type: ignore[attr-defined]
+
         try:
             self._oracle_repairs_used, self._no_agent_round_after = used, True  # type: ignore[attr-defined]
+            result = await self._gate_said(
+                self._gate_pass(state, py, exec_env, seed_path) if readings else gate_alone(), found, checks)  # type: ignore[attr-defined]
+            if result is None:
+                note_gate_end(self.quest_root, "still finds a fault")  # type: ignore[attr-defined]
+                return None, found, checks
             if readings:
-                stop, oracle_code, rewrote = await self._gate_pass(state, py, exec_env, seed_path)  # type: ignore[attr-defined]
-                if stop is not None:
-                    note_gate_end(self.quest_root, "stopped")  # type: ignore[attr-defined]
-                    return (stop, None, False) if stop.get("exec_give_up_reason") else None
-                note_gate_end(self.quest_root, "went on")  # type: ignore[attr-defined]
-                return None, oracle_code, rewrote
-            oracle_code = await self._oracle_gate(state, py, exec_env, seed_path)  # type: ignore[attr-defined]
-        except RepairForAgent:
-            note_gate_end(self.quest_root, "asked for a repair")  # type: ignore[attr-defined]
-            return None
+                note_gate_end(self.quest_root, "went on" if result[0] is None else "stopped")  # type: ignore[attr-defined]
+                return result, [], {}
+            oracle_code = result[1]
         finally:
             self._oracle_repairs_used = None  # type: ignore[attr-defined]
             self._no_agent_round_after = False  # type: ignore[attr-defined]
         back = self._returned_stop()  # type: ignore[attr-defined]
         if back is not None:
             note_gate_end(self.quest_root, "handed back")  # type: ignore[attr-defined]
-            return back, None, False
+            return (back, None, False), [], {}
         rewrote = oracle_code is not None or (seed_path.is_file() and seed_path.read_text(encoding="utf-8") != before) or (
             self._package_snapshot() != package_before)  # type: ignore[attr-defined]
         if rewrote:
@@ -806,13 +866,69 @@ class AgentBuildMixin:
                 state, py, exec_env, seed_path, oracle_code)
             if unchecked is not None:
                 note_gate_end(self.quest_root, "stopped on the changed code")  # type: ignore[attr-defined]
-                return unchecked, None, False
+                return (unchecked, None, False), [], {}
             stop = self._code_problems_stop(state)  # type: ignore[attr-defined]
             if stop is not None:
                 note_gate_end(self.quest_root, "stopped on the changed code")  # type: ignore[attr-defined]
-                return stop, None, False
+                return (stop, None, False), [], {}
         note_gate_end(self.quest_root, "went on")  # type: ignore[attr-defined]
-        return None, oracle_code, rewrote
+        return (None, oracle_code, rewrote), [], {}
+
+    def _write_down_protocol_reading(self, state: Any) -> None:
+        """What FI reads of the code against the plan's protocol, written down as a problem that was not repaired."""
+        from . import protocol_check as _protocol_check
+
+        differences = _protocol_check.check_repairable(self._protocol_of(state), self._scripts_on_disk())  # type: ignore[attr-defined]
+        if differences:
+            self._stop_for_protocol(differences)  # type: ignore[attr-defined]
+
+    async def _gate_said(self, gate: Awaitable[tuple[Any, str | None, bool]], found: list[str],
+                         checks: dict[str, bool | None]) -> tuple[Any, str | None, bool] | None:
+        """One run of the checks that end at the first fault (``gate``): its result when the code passed, or when it is a
+        stop that is not the code's to fix; else ``None``, with what it found added to ``found`` and ``checks``."""
+        lines = _Lines()
+        self._log.addHandler(lines)  # type: ignore[attr-defined]
+        try:
+            stop, oracle_code, repaired = await gate
+        except RepairForAgent as asked:
+            # The known-answer gate names the checks it sends back: each is judged on its own, so a round that fixes one of
+            # two is progress (one check for the whole gate stopped a study whose round had fixed one of its two).
+            sent = getattr(self, "_oracle_failing", ()) if asked.node == ORACLE_NODE else ()
+            for name in sent or (asked.check,):
+                checks[f"{ORACLE_NODE}:{name}" if sent else name] = False
+            if sent:
+                # a known-answer check counts as fixed only when the gate measured it passing, never by its absence (a
+                # round stopped before the gate, or a check set aside, has not fixed it)
+                for name in getattr(self, "_oracle_passing", ()):
+                    checks.setdefault(f"{ORACLE_NODE}:{name}", True)
+            found.append(f"{asked.what} did not pass.")
+            if asked.node != FINDING_REPAIR:  # each shown fault is given whole from its record (:meth:`_shown_findings`)
+                found.extend(without_numbers(line) for line in lines.lines[-6:])
+            if asked.node == ORACLE_NODE:
+                # FI's check of its own computation of the source's construction: the source's parameters, whole (they
+                # are the source's, not the check's expected value, which the agent never sees)
+                found.extend(getattr(self, "_oracle_agent_notes", ()))
+            return None
+        finally:
+            self._log.removeHandler(lines)  # type: ignore[attr-defined]
+        if stop is None:
+            return None, oracle_code, repaired
+        result = stop.get("exec_result") or {}
+        if stop.get("exec_give_up_reason"):
+            return stop, None, False   # a stop that is not the code's (a plan's fault, FI's limit)
+        text = str(result.get("stderr_tail") or "").strip()
+        if result.get("directive"):
+            # A check before the run sent the code back with what it found (FI's small run, the layout of the code
+            # folder, a stub of FI's): the code did not run, and the finding is the check's own text, whole. Each
+            # check is its own (``before_run:<check>``), so a round that fixes one and meets the next is progress.
+            checks[before_run_check(result.get("check"), text)] = False
+            found.append(shorten_middle(text, FINDING_CHARS)
+                         or "A check of the code before the run sent it back without saying why.")
+        else:
+            checks["run"] = False
+            found.append(f"Running the code failed (exit code {result.get('returncode', '?')}): "
+                         + (shorten_middle(text, FINDING_CHARS) or "it printed no error message."))
+        return None
 
     async def _agent_judge(self, state: Any, py: Any, exec_env: Any, seed_path: Path) -> tuple[
             tuple[Any, str | None, bool] | None, list[str], dict[str, bool | None]]:
@@ -858,51 +974,14 @@ class AgentBuildMixin:
                 return None, found, checks
         # The plan's protocol held against the code, as the chat writer's code is (Engine._enforce_protocol): the agent's
         # code was never compared with it, so no agent quest could show that its script follows the plan.
-        sent = self._agent_protocol(state, found, checks)
-        if sent:
-            return None, found, checks
-        lines = _Lines()
-        self._log.addHandler(lines)  # type: ignore[attr-defined]
-        try:
-            stop, oracle_code, repaired = await self._gate_pass(state, py, exec_env, seed_path)  # type: ignore[attr-defined]
-        except RepairForAgent as asked:
-            # The known-answer gate names the checks it sends back: each is judged on its own, so a round that fixes one of
-            # two is progress (one check for the whole gate stopped a study whose round had fixed one of its two).
-            sent = getattr(self, "_oracle_failing", ()) if asked.node == ORACLE_NODE else ()
-            for name in sent or (asked.check,):
-                checks[f"{ORACLE_NODE}:{name}" if sent else name] = False
-            if sent:
-                # a known-answer check counts as fixed only when the gate measured it passing, never by its absence (a
-                # round stopped before the gate, or a check set aside, has not fixed it)
-                for name in getattr(self, "_oracle_passing", ()):
-                    checks.setdefault(f"{ORACLE_NODE}:{name}", True)
-            found.append(f"{asked.what} did not pass.")
-            found.extend(without_numbers(line) for line in lines.lines[-6:])
-            if asked.node == ORACLE_NODE:
-                # FI's check of its own computation of the source's construction: the source's parameters, whole (they
-                # are the source's, not the check's expected value, which the agent never sees)
-                found.extend(getattr(self, "_oracle_agent_notes", ()))
-            stop = None
-        else:
-            if stop is None:
-                return (None, oracle_code, repaired), [], {}
-            result = stop.get("exec_result") or {}
-            if stop.get("exec_give_up_reason"):
-                return (stop, None, False), [], {}   # a stop that is not the code's (a plan's fault, FI's limit)
-            text = str(result.get("stderr_tail") or "").strip()
-            if result.get("directive"):
-                # A check before the run sent the code back with what it found (FI's small run, the layout of the code
-                # folder, a stub of FI's): the code did not run, and the finding is the check's own text, whole. Each
-                # check is its own (``before_run:<check>``), so a round that fixes one and meets the next is progress.
-                checks[before_run_check(result.get("check"), text)] = False
-                found.append(shorten_middle(text, FINDING_CHARS)
-                             or "A check of the code before the run sent it back without saying why.")
-            else:
-                checks["run"] = False
-                found.append(f"Running the code failed (exit code {result.get('returncode', '?')}): "
-                             + (shorten_middle(text, FINDING_CHARS) or "it printed no error message."))
-        finally:
-            self._log.removeHandler(lines)  # type: ignore[attr-defined]
+        settled = getattr(self, "_settled_readings", frozenset())
+        if self._agent_protocol(state, [] if "protocol" in settled else found, checks):
+            if "protocol" not in settled:
+                return None, found, checks
+            self._write_down_protocol_reading(state)
+        result = await self._gate_said(self._gate_pass(state, py, exec_env, seed_path), found, checks)  # type: ignore[attr-defined]
+        if result is not None:
+            return result, [], {}
         self._shown_findings(state, found, checks)
         try:
             # The known-answer checks are judged once, by the gate: its own word on whose fault each failing one is (and its
@@ -932,7 +1011,7 @@ class AgentBuildMixin:
             for item, ok in item_results(v).items():
                 if checks.get(item) is not False:
                     checks[item] = ok
-            if v.passed is False:
+            if v.passed is False and v.check not in settled:
                 found.append(v.says)
         self._fi_own_findings = fi_own  # type: ignore[attr-defined]
         for line in fi_own:
@@ -943,8 +1022,8 @@ class AgentBuildMixin:
                            layout: tuple[bool, frozenset[str]] | None = None) -> tuple[Any, str | None, bool]:
         """The checks before the run in agent mode, in place of ``Engine._gate_pass`` and with its result: the agent fixes
         what FI's checks find, round by round, until they pass, the rounds or the time run out, or the rounds stop making
-        progress (:func:`compare_rounds`); then the honest stop names what still fails. A round is never undone: FI's
-        checks judge the code the last round left.
+        progress (:func:`compare_rounds`) on what the agent was given; then the honest stop names what still fails. A round is
+        never undone: FI's checks judge the code the last round that ended left.
 
         ``layout`` is how the code was laid out when the run step set up (``Engine._script_layout``: one script or two, the
         function simulate.py gives). When a round changes it, :data:`LAYOUT_CHANGED` is returned before the checks judge
@@ -952,29 +1031,32 @@ class AgentBuildMixin:
         layout, and the checks made on them judged code FI would not run that way."""
         coder = await self._code_agent()
         self._repairs_go_to = "agent"
+        await self._give_again(coder)
         while True:
             if layout is not None and self._script_layout(state) != layout:  # type: ignore[attr-defined]
                 return LAYOUT_CHANGED, None, False
             # the known-answer gate's repairs the rounds before this one used (a round judged again on a resume is not one)
-            used = oracle_rounds(self.quest_root, before=coder.rounds_made())  # type: ignore[attr-defined]
+            n = int(coder.last_ended().get("n") or 0) or coder.rounds_made()  # the round whose code is judged
+            used = oracle_rounds(self.quest_root, before=n)  # type: ignore[attr-defined]
             # No round of the agent's can follow this judgement (the same limits as the stop below): a repair the gate asked
             # for now could only end the study, so the gate takes its own end instead (a real study's last fix round was
             # spent while the gate still had a repair to ask for, and the study stopped on a check the plan worked out).
-            last = (coder.fixes_left() <= 0 or fixes_before_the_run(self.quest_root) >= FIX_ROUNDS  # type: ignore[attr-defined]
-                    or seconds_used(self.quest_root) >= TOTAL_S)  # type: ignore[attr-defined]
+            last = self._no_round_left(coder)
             try:
                 self._oracle_repairs_used, self._no_agent_round_after = used, last  # type: ignore[attr-defined]
-                self._oracle_round_now = coder.rounds_made()  # type: ignore[attr-defined]
+                self._oracle_round_now = n  # type: ignore[attr-defined]
+                self._settled_readings = settled_readings(self.quest_root, n)  # type: ignore[attr-defined]
                 passed, found, checks = await self._agent_judge(state, py, exec_env, seed_path)
             finally:
                 # this judgement's only: a gate run after the loop (a check run again later) counts from the record
                 self._oracle_repairs_used = None  # type: ignore[attr-defined]
                 self._oracle_round_now = None  # type: ignore[attr-defined]
+                self._settled_readings = frozenset()
                 self._no_agent_round_after = False  # type: ignore[attr-defined]
             if passed is None:
                 checks = {**second_versions_agreed(self.quest_root), **checks}  # type: ignore[attr-defined]
-            n = coder.rounds_made()
             earlier = [r for r in judged_rounds(self.quest_root) if r[0] < n]  # type: ignore[attr-defined]
+            new = first_seen(earlier, checks)
             if passed is None:
                 checks = with_missing_items(earlier, checks)  # recorded so, for the rounds after this one too
             compared = compare_rounds(earlier, checks) if passed is None else None
@@ -998,20 +1080,25 @@ class AgentBuildMixin:
             # agent's finished attempt, so it gets the next round (two real rounds stopped at the limit before the script
             # was written ended a study as "no progress" with three of its five rounds unused).
             capped = round_was_capped(self.quest_root, n)  # type: ignore[attr-defined]
+            # A fault seen for the first time was never given to the agent, so the round did not fail to fix it: it is sent
+            # while a round is left. (One beside a check the round broke is taken as the round's own doing.)
+            excused = capped or (bool(new) and not broke)
             why = ""
-            if earlier and not compared["newly_passed"] and not capped:
+            if earlier and not compared["newly_passed"] and not excused:
                 why = "its last round made no check of FI's pass that failed before"
-            elif earlier and after_break and not progress and not capped:
+            elif earlier and after_break and not progress and not excused:
                 why = "its round to put back what it broke was not progress either"
             elif coder.fixes_left() <= 0:
-                why = f"all {coder.total_rounds} of its rounds are used (round {n} of {coder.total_rounds})"
+                why = f"all {coder.total_rounds} of its rounds are used (round {coder.rounds_made()} of {coder.total_rounds})"
             elif fixes_before_the_run(self.quest_root) >= FIX_ROUNDS:  # type: ignore[attr-defined]
-                why = (f"its {FIX_ROUNDS} round(s) of fixes before the run are used (round {n} of {coder.total_rounds}; "
+                why = (f"its {FIX_ROUNDS} round(s) of fixes before the run are used (round {coder.rounds_made()} of {coder.total_rounds}; "
                        f"the last {AFTER_FREEZE_ROUNDS} is kept for a failure of the study's own run)")
             elif seconds_used(self.quest_root) >= TOTAL_S:  # type: ignore[attr-defined]
                 why = f"its {TOTAL_S // 60} minutes for the code are used"
             if why and capped:
                 why += f" (its last round was stopped at its limit of {round_limit_words(coder.timeout_s)})"
+            if why and coder.cut_off() is not None:
+                why += " (FI was stopped while its last round ran, so that round left nothing)"
             failing = [c for c, v in checks.items() if v is False]
             # With no round left (``last``) the gate has already ended on this code, so only readings, which the protocol
             # check leaves to this branch, are made once more.
@@ -1022,9 +1109,23 @@ class AgentBuildMixin:
                 # end as its own do (FI's referee, then on with each marked unconfirmed), and a reading is written down and
                 # the study goes on (core/stop_power.py), rather than the study stopping one round before that end. When
                 # only the gate's checks fail, only the gate runs again: every other check passed on this very code.
-                ended = await self._gate_end_without_a_round(state, py, exec_env, seed_path, used, failing)
-                if ended is not None:
-                    return ended
+                result, late, late_checks = await self._gate_end_without_a_round(state, py, exec_env, seed_path, used, failing)
+                if result is not None:
+                    return result
+                late = [f for f in late if f not in found]
+                if not last and first_seen([*earlier, (n, checks)], late_checks):
+                    # The pass got further than the round's judgement, which had ended at what it wrote down, and found a
+                    # fault the agent was never given: it is sent, alone (what was written down is not asked about again).
+                    self._log.info("[implement] those checks found a fault the coding agent was not given before, and it "  # type: ignore[attr-defined]
+                                   "has a round left: the fault goes to it")
+                    checks = with_missing_items(earlier, {**checks, **late_checks})
+                    note_judgement(self.quest_root, claimed=coder.last_message, found=[*late, *found], passed=False,  # type: ignore[attr-defined]
+                                   checks=checks, compared=compared)
+                    note_gate_end(self.quest_root, "found a fault the agent was not given before",  # type: ignore[attr-defined]
+                                  settled=sorted({reading_check(c) for c in failing if is_reading(c)}))
+                    why, found, checks = "", late, late_checks
+                else:
+                    found = [*found, *late]
             if why:
                 still = [check_words(c) for c in compared["still_broken"]]
                 if still:
@@ -1066,33 +1167,95 @@ class AgentBuildMixin:
             # other findings (the checks before the run) is not, since FI cannot name their place.
             failing = [c for c, ok in checks.items() if ok is False]
             only_run = len(failing) == 1 and (failing[0] == "run" or failing[0].startswith(BEFORE_RUN))
-            scope = _agent_scope.scope_from_traceback("\n\n".join(found), self.quest_root) if only_run else None  # type: ignore[attr-defined]
-            await _agent_scope.scoped_continue(coder, "\n\n".join(found), scope, self._log)  # type: ignore[attr-defined]
+            await self._give_round(coder, "\n\n".join(found), only_run, n)
+
+    def _no_round_left(self, coder: _agent_coder.AgentCoder) -> bool:
+        """The agent can be given no further round before the run: the rounds or the time for the code are used."""
+        return (coder.fixes_left() <= 0 or fixes_before_the_run(self.quest_root) >= FIX_ROUNDS  # type: ignore[attr-defined]
+                or seconds_used(self.quest_root) >= TOTAL_S)  # type: ignore[attr-defined]
+
+    def _judged_on(self, coder: _agent_coder.AgentCoder) -> str:
+        """What a judgement of the code rests on that a person may change while the quest is stopped: the agent's files and
+        ``plan.md``."""
+        try:
+            plan = (self.quest_root / "plan.md").read_bytes()  # type: ignore[attr-defined]
+        except OSError:
+            plan = b""
+        return coder.code_stamp() + ":" + hashlib.sha256(plan).hexdigest()
+
+    async def _give_round(self, coder: _agent_coder.AgentCoder, feedback: str, only_run: bool, judged: int) -> None:
+        """One round of the agent for what the judgement of round ``judged`` found. All it is given is in the round's record
+        (``sent``) before the agent starts, so that a round that is cut off can be given again as it was: some of FI's
+        checks send a fault once in a quest, and would not find it a second time."""
+        scope = _agent_scope.scope_from_traceback(feedback, self.quest_root) if only_run else None  # type: ignore[attr-defined]
+        await _agent_scope.scoped_continue(coder, feedback, scope, self._log, marks={"sent": {  # type: ignore[attr-defined]
+            "feedback": feedback, "only_run": only_run, "judged_round": judged, "judged_on": self._judged_on(coder)}})
+
+    async def _give_again(self, coder: _agent_coder.AgentCoder) -> None:
+        """The quest was stopped while a round before the run was running: the round left no work and is not judged. What it
+        was given goes to the agent again, while a round is left and the code and the plan are as they were; otherwise the
+        code is judged again as the last round that ended left it."""
+        cut = coder.cut_off()
+        if cut is None:
+            return
+        sent = cut["sent"] if isinstance(cut.get("sent"), dict) else {}
+        again = (bool(sent.get("feedback")) and sent.get("judged_round") == coder.last_ended().get("n")
+                 and sent.get("judged_on") == self._judged_on(coder) and not self._no_round_left(coder))
+        self._log.warning("[implement] FI was stopped while round %s of the coding agent ran, so that round is not judged: %s",  # type: ignore[attr-defined]
+                          cut.get("n"), "what it was asked to fix goes to the agent again" if again else
+                          "FI checks the code again as the last round that ended left it")
+        if again:
+            await self._give_round(coder, str(sent["feedback"]), bool(sent.get("only_run")), int(sent["judged_round"]))
 
     # -- after the freeze ------------------------------------------------------------------------------------------------
 
     async def _reflect_by_agent(self, state: Any, iters: int, bump: int, returncode: str, stdout: str,
                                 exec_result: dict[str, Any], spent: dict[str, Any], *, own_failure: str = "", tag: str = "",
-                                attempt: int | None = None) -> dict[str, Any]:
+                                attempt: int | None = None, beyond: list[Any] | None = None) -> dict[str, Any]:
         """A failed run in agent mode: one round of the agent with what the run said, in place of the chat repair. After
         the freeze the agent has :data:`AFTER_FREEZE_ROUNDS` round(s); then the failure stands, as in chat mode. ``tag``:
         what the repair is for when it has a budget of its own (the history entry says so); ``attempt``: its number in
-        the one sequence of repairs (default ``iters + 1``)."""
+        the one sequence of repairs (default ``iters + 1``). ``beyond``: the run gave its results and all FI asks about is these
+        values outside the range the plan expected. Such a range is the plan's estimate, so the run is no failure: the
+        agent repairs the code, or changes nothing and the values are kept and marked, and unchanged code is not run again."""
+
+        def ends(why: str) -> dict[str, Any]:
+            """No repair came: a failed run's failure stands, and a run with results keeps them (``beyond`` is marked)."""
+            if beyond:
+                self._log.warning("[execute_reflect] %s; the run's results are kept, and %d value(s) outside the range the "  # type: ignore[attr-defined]
+                                  "plan expected are marked", why, len(beyond))
+                # As when the repairs are used up: the run goes on to the analysis.
+                last = self.config.engine.exec_reflect_max_iterations  # type: ignore[attr-defined]
+                spent_up = {**spent, "exec_reflect_iter": max(iters, last)}
+                if iters < last and self._seeds_left_out(state):  # type: ignore[attr-defined]
+                    # The other seeds waited for a repair: the same code runs once more, with them, and no repair is left.
+                    # What is done with each value is decided on that run's results, not on the ones it replaces.
+                    return {**spent_up, "exec_patch_pending": True}
+                return {**spent_up, **self._bounds_after_repairs(state, beyond)}  # type: ignore[attr-defined]
+            why += "; the run's failure stands"
+            self._log.warning("[execute_reflect] %s", why)  # type: ignore[attr-defined]
+            return {**spent, "exec_give_up_reason": why}
+
         frozen = _frozen.load(self.quest_root) is not None  # type: ignore[attr-defined]
-        if frozen and after_freeze_rounds(self.quest_root) >= AFTER_FREEZE_ROUNDS:  # type: ignore[attr-defined]
+        # A round for this that was cut off (FI was stopped while it ran) repaired nothing: it is given again while a round of
+        # the agent's total is left, as one stopped at its limit is (below).
+        again = frozen and repair_cut_off_after_freeze(self.quest_root) and (await self._code_agent()).fixes_left() > 0  # type: ignore[attr-defined]
+        if frozen and after_freeze_rounds(self.quest_root) >= AFTER_FREEZE_ROUNDS and not again:  # type: ignore[attr-defined]
             kept = self._result_check_gave_up(state)  # type: ignore[attr-defined]
             if kept is not None:  # a run the results check sent back keeps its results
                 return {**spent, **kept}
-            why = "the coding agent's round after the freeze is used; the run's failure stands"
-            self._log.warning("[execute_reflect] %s", why)  # type: ignore[attr-defined]
-            return {**spent, "exec_give_up_reason": why}
+            return ends("the coding agent's round after the freeze is used")
         coder = await self._code_agent()
         if frozen and coder.fixes_left() <= 0:
             # A failure before the freeze (FI timing the scan, the small run) may take the last round of the count. The
             # study's own run still has its round: without it hours of runs ended on a fault nobody was asked to repair.
             coder.max_fixes = coder.fixes_made() + AFTER_FREEZE_ROUNDS - after_freeze_rounds(self.quest_root)  # type: ignore[attr-defined]
-        feedback = (f"FI ran the code and the run did not give a usable result (exit code {returncode}).\n\n"
-                    f"What it printed (end):\n{stdout[-2000:]}\n\nErrors (end):\n"
+        # ``stdout`` is FI's own account of the run with what was printed already cut to fit: cut again from the front, it lost
+        # the values it was about.
+        feedback = (("FI ran the code: it ended without an error and gave its results, and some values are outside the range "
+                     "the plan expected.\n\n" if beyond else
+                     f"FI ran the code and the run did not give a usable result (exit code {returncode}).\n\nWhat it printed (end):\n")
+                    + f"{stdout}\n\nErrors (end):\n"
                     f"{str(exec_result.get('stderr_tail') or '')[-2000:]}")
         feedback = own_failure + feedback  # the failed function's own failure from FI's record (worded by its template)
         scope = _agent_scope.scope_from_traceback(feedback, self.quest_root)  # type: ignore[attr-defined]
@@ -1114,6 +1277,7 @@ class AgentBuildMixin:
             finally:
                 coder.timeout_s = whole
 
+        stamp = coder.code_stamp()
         result = await one_round(feedback)
         # A round stopped at its limit did not end: while a round is left it gets the next one, told to continue from
         # what it left (as before the run, AgentBuildMixin._agent_build).
@@ -1129,26 +1293,30 @@ class AgentBuildMixin:
             kept = self._result_check_gave_up(state)  # type: ignore[attr-defined]
             if kept is not None:  # a run the results check sent back keeps its results
                 return {**spent, **kept}
-            why = (f"{'the study has' if last[0] < whole else f'its {TOTAL_S // 60} minutes for the code are used and it has'} "
-                   f"no time for another round (its last round was stopped at its limit of {round_limit_words(int(last[0] // 60) * 60)}); "
-                   "the run's failure stands")
-            self._log.warning("[execute_reflect] %s", why)  # type: ignore[attr-defined]
-            return {**spent, "exec_give_up_reason": why}
+            return ends(
+                f"{'the study has' if last[0] < whole else f'its {TOTAL_S // 60} minutes for the code are used and it has'} "
+                f"no time for another round (its last round was stopped at its limit of {round_limit_words(int(last[0] // 60) * 60)})")
         if result.exhausted:
             kept = self._result_check_gave_up(state)  # type: ignore[attr-defined]
             if kept is not None:  # a run the results check sent back keeps its results
                 return {**spent, **kept}
-            why = "the coding agent's rounds are used; the run's failure stands"
-            self._log.warning("[execute_reflect] %s", why)  # type: ignore[attr-defined]
-            return {**spent, "exec_give_up_reason": why}
+            return ends("the coding agent's rounds are used")
         if not result.ok:  # the round did not finish, or FI undid it (invalid Python, a file it could not put back)
-            why = (f"the coding agent's round did not give usable code ({(result.error or 'no message').strip()[:150]}); "
-                   "the run's failure stands")
-            self._log.warning("[execute_reflect] %s", why)  # type: ignore[attr-defined]
-            return {**spent, "exec_give_up_reason": why}
+            return ends(f"the coding agent's round did not give usable code ({(result.error or 'no message').strip()[:150]})")
         note_judgement(self.quest_root, claimed=result.message, found=[feedback.splitlines()[0]], passed=False,  # type: ignore[attr-defined]
                        after_freeze=frozen)
         history = list(state.get("exec_reflect_history") or [])
+        if beyond and coder.code_stamp() == stamp:
+            # The agent changed nothing: the same code would give the same values, so the run is not made again.
+            from .engine_base import _stand_quantity
+
+            stand = self._values_that_stand(state, {"values_stand": _agent_stands(result.message)}, beyond)  # type: ignore[attr-defined]
+            stood = self._let_stand(state, stand, beyond, history,  # type: ignore[attr-defined]
+                                    attempt if attempt is not None else iters + 1) if stand else {}
+            if {_stand_quantity(v) for v in beyond} <= set(stand):
+                return {**spent, **stood}
+            # Some are not said to be right (or may not be: one beyond its physical bound is left out): no repair came.
+            return {**stood, **ends("the coding agent looked at the values and changed nothing")}
         history.append({**({"for": tag} if tag else {}), "iter": attempt if attempt is not None else iters + 1,
                         "returncode": exec_result.get("returncode"),
                         "stderr_tail": str(exec_result.get("stderr_tail") or "")[-400:],
@@ -1175,6 +1343,18 @@ def _with_round_limit(template: Any, keep: bool) -> Any:
     if keep:
         return template
     return Template("".join(line for line in template.template.splitlines(keepends=True) if "$round_limit" not in line))
+
+
+def _agent_stands(message: str) -> dict[str, str]:
+    """The values the agent's last message says are right as they are (:data:`VALUE_STANDS` lines), with the reason."""
+    out: dict[str, str] = {}
+    for line in (message or "").splitlines():
+        text = line.strip().strip("`*- ")
+        if text.upper().startswith(VALUE_STANDS):
+            name, _, why = text[len(VALUE_STANDS):].strip().partition(" ")
+            if name.strip("`*:,") and why.strip(" -:\u2013\u2014"):
+                out[name.strip("`*:,")] = why.strip(" -:\u2013\u2014")
+    return out
 
 
 def _agent_deps(message: str) -> list[str]:

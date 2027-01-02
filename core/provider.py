@@ -2103,8 +2103,9 @@ class ProviderUnusable(BaseException):
         self.error = error
 
 
-_RESUMES_AT = (re.compile(r"try again (?:at|after|on)\s+([^.\n]{3,60})", re.I),
-               re.compile(r"\bresets?\s+(?:at|on)?\s*([^.\n\u00b7()]{2,40})", re.I))
+#: A quotation mark or a backslash ends the time: the text may be quoted in FI's own error message.
+_RESUMES_AT = (re.compile(r"try again (?:at|after|on)\s+([^.\n\"'\\]{3,60})", re.I),
+               re.compile(r"\bresets?\s+(?:at|on)?\s*([^.\n\u00b7()\"'\\]{2,40})", re.I))
 
 
 _RELATIVE_TIME = re.compile(r"^(?:in\s+)?\d+(?:\.\d+)?\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b|^in\s", re.I)
@@ -2262,30 +2263,74 @@ def _timeout_for_attempt(retry_state: "Any", base_timeout_s: float) -> float:
 # silently swallow these into the artifact — that's the bug they exist
 # to catch.
 
-_CLI_RATE_LIMIT_MARKERS: tuple[str, ...] = (
-    "you've hit your session limit",
-    "you have hit your session limit",
-    "you've hit your weekly limit",
-    "you have hit your weekly limit",
-    "you've hit your opus limit",
-    "you have hit your opus limit",
-    "rate limit exceeded · resets",
-    "rate limit exceeded - resets",
-    "out of credits - upgrade your plan",
-    "claude usage limit reached",
-    # The CLI names the limit differently per plan and window (session,
-    # weekly, Opus...); every one ends "<name> limit · resets <when>", so a
-    # wording not listed above is still caught here.
-    "limit · resets",
+# --- a usage limit, known by the form of its sentence -------------------------
+#
+# A CLI names the limit by plan, window or model ("5-hour", "weekly", "Opus",
+# "org's monthly usage", none at all), so the name is never looked up: what says
+# that the ACCOUNT's allowance is used up is the sentence around it. Its forms:
+#   you have hit / reached YOUR <name> limit (cap, quota)
+#   you have exceeded your <length of time> limit; with "exceeded" the name has
+#   to be an allowance's ("usage", "session", a length of time), since a
+#   "current quota" may be one minute's
+#   <name> limit reached · resets <when>; with no reset time the name has to be
+#   an allowance's, since a depth or a connection limit is "reached" in the same
+#   words
+#   out of credits / usage / extra usage
+_LIMIT_NAME = r"(?:[\w'\u2019+\u2010\u2011-]{1,40}(?:\.\w{1,20}){0,3}\s+)"
+_LIMIT_NOUN = r"(?:limit|cap|quota|allowance|capacity)s?\b"
+_ALLOWANCE = r"(?:usage|session|spend|hourly|daily|weekly|monthly|\d{1,3}[\s\u2010\u2011-](?:hour|day))"
+_LIMIT_FORMS = (
+    rf"(?:hit|reached|exhausted|used\s+(?:up|all\s+of))\s+(?:your|its)\s+{_LIMIT_NAME}{{0,6}}?{_LIMIT_NOUN}",
+    rf"(?:hit|reached|exceeded)\s+(?:your|its|the)\s+{_LIMIT_NAME}{{0,4}}?(?:{_ALLOWANCE}\s+{_LIMIT_NAME}{{0,2}}?{_LIMIT_NOUN}|allowance\b)",
+    rf"{_LIMIT_NAME}{{0,4}}limit\s+(?:reached|exceeded)\s*[^\w\s.,]\s*resets\b",
+    rf"{_ALLOWANCE}\s+{_LIMIT_NAME}{{0,2}}?(?:limit|quota)\s+(?:(?:has\s+been|is|was)\s+)?(?:reached|exceeded|exhausted|used\s+up)\b",
+    r"out\s+of\s+(?:extra\s+|usage\s+)*(?:credits?|usage)\b",
 )
+_LIMIT_SAID = re.compile(r"\b(?:" + "|".join(_LIMIT_FORMS) + ")", re.I)
+#: The same sentence as a CLI's whole answer: it opens the text, and after it comes a reset time, the model it is for, or
+#: nothing more of the sentence. A model's own answer that talks about a limit reads on ("your daily limit
+#: of five jobs", "your weekly limit, the desk ...", "limit reached: the ...") or says something else first. "<name> limit
+#: · resets <when>", with no word of its being reached, is a notice of the CLI too, never a model's answer.
+_LIMIT_ANSWER = re.compile(
+    r"\A[^\w#]*(?:(?:you(?:['\u2019](?:ve|re)|\s+(?:have|are))?\s+|your\s+(?:\w+\s+is\s+)?|claude\s+(?:\w+\s+)?)?(?:"
+    + "|".join(_LIMIT_FORMS) + r")(?:(?<=resets)|(?=\s*(?:\Z|\n|[.!|(\u00b7\u2219\u2022\u2013\u2014-]|,\s*resets\b"
+    r"|for(?:\s+[\w.-]{1,40}){1,3}\s*(?:\Z|[.(\u00b7\u2219]))))"
+    rf"|{_LIMIT_NAME}{{1,4}}limit\s*[\u00b7\u2219]\s*resets\b)", re.I)
+#: What the same words name when it is not the account's allowance but one request (how long it may be or take, how many
+#: at once). A list, so a kind missing from it is read as the account's: the study then stops, and can be resumed. A rate
+#: limit, which clears by itself, is :data:`_RATE_LIMIT_KIND`.
+_LIMIT_OF_ONE_REQUEST = re.compile(r"\b(?:context|length|size|words?|characters?|tokens?|turns?|time|concurren\w+)\b", re.I)
+_LIMIT_REST = re.compile(r"[^.|)\u00b7\n]{0,80}")
+#: The message says itself that the limit clears within seconds ("resets in 30 seconds", "try again in 1.2s").
+_CLEARS_IN_SECONDS = re.compile(r"\b(?:resets?|again|retry|wait)\s+(?:in\s+|after\s+|for\s+)?\d+(?:\.\d+)?\s*s(?:ec\w*)?\b", re.I)
+
+
+def used_up_limit(text: str) -> bool:
+    """Whether a provider's failure text says that the account's allowance is used up (:data:`_LIMIT_FORMS`), whatever
+    window, plan or model the limit is named for. ``False`` for a rate limit, for a limit on one request, and for one the
+    message itself says clears within seconds."""
+    for m in _LIMIT_SAID.finditer(text or ""):
+        said = m.group() + _LIMIT_REST.match(text, m.end()).group()
+        if not (_LIMIT_OF_ONE_REQUEST.search(m.group()) or _RATE_LIMIT_KIND.search(said.lower())
+                or _CLEARS_IN_SECONDS.search(text, m.end(), m.end() + 120)):
+            return True
+    return False
+
+
+def _limit_answer(text: str) -> str | None:
+    """The sentence of a limit (a passing rate limit too) that a CLI delivered as its answer; ``None`` for a real answer."""
+    said = _LIMIT_ANSWER.match(text) if text and len(text) <= _CLI_OUTPUT_GATE_MAX_LEN else None
+    return text.strip()[:200] if said and not _LIMIT_OF_ONE_REQUEST.search(said.group()) else None
+
 
 # Long-duration / non-recoverable CLI failures: an hours-away session or usage
 # limit, exhausted credits, or a dead / mis-scoped auth token. These CANNOT
 # clear within the ~4-attempt retry window, so retrying just burns 3-4
 # multi-minute calls before crashing anyway (the failure mode that truncated an
 # earlier run here). Matched case-insensitively against the CLI error message
-# (which carries the CLI's stderr). Deliberately separate from the momentary
-# "rate limit exceeded · resets <soon>" case, which IS worth a retry.
+# (which carries the CLI's stderr). The limits themselves are known by form
+# (``used_up_limit``), which leaves out the momentary "rate limit exceeded ·
+# resets <soon>" case: that one IS worth a retry.
 _CLI_AUTH_MARKERS: tuple[str, ...] = (
     # An expired or refused sign-in: it cannot clear by itself, so it is not tried again (codex CLI: "Failed to
     # refresh token: Your access token could not be refreshed because your refresh token has expired. Please log
@@ -2319,11 +2364,6 @@ _CLI_AUTH_MARKERS: tuple[str, ...] = (
 )
 
 _CLI_FATAL_MARKERS: tuple[str, ...] = (
-    "session limit",
-    "weekly limit",
-    "usage limit reached",
-    "hit your usage limit",      # codex CLI: "You've hit your usage limit. ... try again at 4:51 AM."
-    "out of credits",
     # The claude CLI's own fixed sentence for a billing error (with an API key: "Credit balance is too low"). Its stream
     # also names the kind (``_CLI_ACCOUNT_ERRORS``); the text is for a failure that reaches FI as text only.
     "credit balance is too low",
@@ -2336,6 +2376,8 @@ _CLI_AUTH_STATUS = re.compile(r"\b(?:http|status)[ :=]*401\b")
 
 def _cli_fatal(text: str) -> bool:
     """Whether a CLI failure's text names a limit or a refused sign-in that does not clear within the run."""
+    if used_up_limit(text):
+        return True
     text = text.lower()
     return any(m in text for m in _CLI_FATAL_MARKERS) or bool(_CLI_AUTH_STATUS.search(text))
 
@@ -2525,8 +2567,8 @@ _QUOTA_USED_UP_KIND = re.compile(
 #: (a ``too_many_requests_error`` with code ``token_quota_exceeded`` is a per-minute limit).
 _RATE_LIMIT_KIND = re.compile(r"\b(rate[ _-]?limit\w*|too many requests|per (second|minute)|overload\w*)\b")
 #: A 429 message that says a whole billing period's allowance is gone (Ollama's "you have reached your monthly usage
-#: limit" comes with the generic type ``api_error``): only these narrow phrases, never the message in general.
-_QUOTA_USED_UP_MESSAGE = re.compile(r"\b((monthly|weekly|daily) (usage )?limit|usage limit reached|out of credits?)\b")
+#: limit" comes with the generic type ``api_error``): this narrow phrase, or the form of :func:`used_up_limit`.
+_QUOTA_USED_UP_MESSAGE = re.compile(r"\b(monthly|weekly|daily) (usage )?limit\b")
 
 
 def _is_exhausted_quota(resp: Any) -> bool:
@@ -2558,7 +2600,8 @@ def _is_exhausted_quota(resp: Any) -> bool:
         return True
     message = norm(str(err.get("message") or ""))
     # A message that names a per-minute limit as well ("requests per minute exceeded; daily limit 1000") is a rate limit.
-    return bool(_QUOTA_USED_UP_MESSAGE.search(message)) and not _RATE_LIMIT_KIND.search(message)
+    return ((bool(_QUOTA_USED_UP_MESSAGE.search(message)) or used_up_limit(message))
+            and not _RATE_LIMIT_KIND.search(message))
 
 
 #: Waits (seconds, before jitter) after each failed attempt while the provider's server is down or busy -- an HTTP 5xx
@@ -2708,7 +2751,7 @@ async def _http_retry_sleep(seconds: float) -> None:
 def _retry_cli_error(exc: BaseException) -> bool:
     """CLI retry predicate: retry OSErrors and transient CLI failures, EXCEPT a
     long-duration session/usage/credit limit or an auth failure (see
-    ``_CLI_FATAL_MARKERS``) — those can't clear within the retry window, so
+    ``_cli_fatal``) — those can't clear within the retry window, so
     abort fast with the original message rather than burning the budget."""
     if isinstance(exc, OSError):
         return True
@@ -2859,7 +2902,7 @@ _OUTPUT_GATES: tuple[_ContentGate, ...] = (
     _ContentGate(
         name="rate_limit_message",
         description="upstream rate-limit / session-limit text delivered as content",
-        check=_short_marker_check(_CLI_RATE_LIMIT_MARKERS),
+        check=_limit_answer,
     ),
     _ContentGate(
         name="placeholder_response",
@@ -2889,7 +2932,7 @@ def _looks_like_rate_limit_message(text: str) -> str | None:
     """Back-compat shim for callers that only care about the
     rate-limit gate. New callers should use ``_check_output_gates``
     so every gate gets its chance."""
-    return _short_marker_check(_CLI_RATE_LIMIT_MARKERS)(text)
+    return _limit_answer(text)
 
 
 def _truncate_prompt_to_fit(prompt: str, max_chars: int) -> str:

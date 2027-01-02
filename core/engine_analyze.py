@@ -1791,7 +1791,7 @@ class AnalyzeStageMixin:
         review_node = self._review_node("code_review")
 
         async def ask(prompt: str, who: str, kind: str) -> str:
-            return await self._chat(prompt, node=(review_node + ".repair") if who == "other" else "implement.finding_test")
+            return await self._chat(prompt, node=_finding_repair.request_node(review_node, who, "test"))
 
         async def run_tests(paths: list[str], capture: bool = False) -> dict[str, Any]:
             out: dict[str, Any] = {}
@@ -2422,14 +2422,16 @@ class AnalyzeStageMixin:
         except Exception:  # noqa: BLE001 - what cannot be read is judged as before
             return _finding_repair.StudyFailure()
 
-    async def _rerun_finding_test(self, rel: str, capture: bool = False) -> Any:
+    async def _rerun_finding_test(self, rel: str, capture: bool = False, *, stand_ins: bool = False,
+                                  protocol: Any = None) -> Any:
         """One finding test run on the code as it is, in its own process: its ``TestRun``, or ``None`` when the process
         printed no answer (it ran past its time, or ended the process). ``capture``: a failure also records what the study's
-        code returned to the test and the records it held (``TestRun.held``)."""
+        code returned to the test and the records it held (``TestRun.held``). ``stand_ins``, ``protocol``: before the run
+        (:meth:`_finding_test_env`)."""
         try:
             _rc, text, _err = await self._run_in_env(["-c", _finding_repair.harness_source("code", [rel], capture=capture)],
                                                      timeout_s=_code_findings.SHOWN_TEST_TIMEOUT_S,
-                                                     env=self._finding_test_env(stand_ins=False))
+                                                     env=self._finding_test_env(stand_ins=stand_ins, protocol=protocol))
         except Exception as exc:  # noqa: BLE001 - a run past its time limit raises from the executor
             self._log.info("[evidence_gate] the test %s gave no answer (%s)", rel, _one_line(str(exc), 120))
             return None

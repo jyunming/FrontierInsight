@@ -234,6 +234,28 @@ def test_a_fault_is_sent_back_once_then_said_and_the_quest_goes_on(tmp_path: Pat
     assert "objective `yield_rate`" in eng._small_run_note
 
 
+def test_a_fault_sent_to_a_coding_agent_is_sent_again_until_a_round_ended_with_it(tmp_path: Path) -> None:
+    """FI was stopped after it found the fault and before a round of the agent given it ended. On resume the fault was "sent
+    back once and is still there", and the study ran with it although nobody had been asked to repair it."""
+    eng = _stand(tmp_path)
+    eng._repairs_go_to = "agent"
+    rec = _write(tmp_path, {"yield_rate": [PER_VALUE], "solve_error": [PER_VALUE], "pressure": [1.0], "stress": [1.0]},
+                 {"yield_rate": PER_VALUE, "pressure": 1.0, "stress": 1.0})
+    rounds = [{"n": 1, "status": "done"}]
+
+    def judged() -> Any:
+        (tmp_path / ".fi" / "agent_coder.json").write_text(json.dumps({"rounds": rounds}), encoding="utf-8")
+        return asyncio.run(eng._small_run_checks({}, {**rec, **small_run.read_record(tmp_path)}))
+
+    assert judged() is not None and judged() is not None, "no round was given it yet"
+    rounds.append({"n": 2, "status": "started"})
+    assert judged() is not None, "the round given it was cut off"
+    assert small_run.sent(small_run.read_record(tmp_path))["count"] == 1, "one send-back, however often FI was stopped"
+    rounds.append({"n": 3, "status": "done"})
+    assert judged() is None, "given once and still there: said, as before"
+    assert "sent back to be repaired once" in (tmp_path / "plan.md").read_text(encoding="utf-8")
+
+
 def test_no_send_back_is_left_with_the_cap_at_zero(tmp_path: Path) -> None:
     eng = _stand(tmp_path, cap=0)
     rec = _write(tmp_path, {"yield_rate": [PER_VALUE], "solve_error": [PER_VALUE], "pressure": [1.0], "stress": [1.0]},
