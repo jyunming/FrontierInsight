@@ -1,5 +1,5 @@
 {
-  "vsix_sha256": "0feab1a0361f0d750a6f3ec7ae30360ee5578d48e65de1c23fdd5fac8a84f548",
+  "vsix_sha256": "8431ec5e4c82dedf6a10830115a0a348b79a5df4823037f27a169dc5c305b676",
   "files": {
     "[Content_Types].xml": {
       "sha256": "fba48761c26671d8e4c0bcb18f1d6eb609741f3c3d2518ae1bfaf6d6e4c2702c",
@@ -114,8 +114,8 @@
       "bytes": 14256
     },
     "extension/readme.md": {
-      "sha256": "7666adc12527930949925c271b081fdfa0c65030eee31015305e4d82fed63a52",
-      "bytes": 72452
+      "sha256": "bb410f2cae4314387dc459473f017674e816be76ebf554c7e51ff02cdf1a1d7b",
+      "bytes": 72609
     }
   }
 }
