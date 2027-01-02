@@ -108,7 +108,7 @@ class Setting:
     traceback: str = ""
     rows: list[dict[str, Any]] = field(default_factory=list)  # the rows of the trials, for what the code asked of its cell
     cell: dict[str, Any] = field(default_factory=dict)  # the setting the trials ran at
-    levels: list[dict[str, Any]] = field(default_factory=list)  # the values each run compares inside it
+    levels: Any = field(default_factory=list)  # the values each run compares inside it (core.in_run.Levels)
 
     @property
     def fault(self) -> bool:
@@ -389,7 +389,7 @@ async def run(executor: Any, python: Path | str, quest_root: Path, module: str, 
                              paired=paired, thresholds=thresholds, in_each_run=in_each_run)
         for task in plan:
             tasks.append((task, Setting(task["key"], len(task["trials"]), cell=dict(task["cell"]),
-                                        levels=list(task.get("levels") or []))))
+                                        levels=task.get("levels") or [])))  # as FI holds it, never written out
     slots = max(1, min(int(at_once or 1), len(tasks)))
     waiting = [len(tasks)]  # the settings not started yet
 
@@ -979,18 +979,32 @@ def never_value(calls: list[dict[str, Any]], record: dict[str, Any], ledger: dic
 
 
 def sent(record: dict[str, Any]) -> dict[str, Any]:
-    """The faults sent back so far in this quest: ``{"faults": [key, ...], "count": send-backs made}``, and ``returned``
+    """The faults sent back so far in this quest: ``{"faults": [key, ...], "count": send-backs made}``, ``last`` (the newest
+    send-back to a coding agent: ``{"round": the agent's round it was found after, "faults": [key, ...]}``), and ``returned``
     when a :func:`never_value` fault was sent to the simulation: ``{key: the names the trials returned then}``, and
     ``asked_again``: the numbers the plan's model was asked about again (``RunChecksMixin._settings_the_plan_left_out``):
     ``{number: {"of": what the question rested on, "settings": [the ones it then named]}}``."""
     got = record.get(SENT) if isinstance(record.get(SENT), dict) else {}
     out: dict[str, Any] = {"faults": [str(k) for k in got.get("faults") or []], "count": int(got.get("count") or 0)}
+    if isinstance(got.get("last"), dict):
+        out["last"] = {"round": int(got["last"].get("round") or 0), "faults": [str(k) for k in got["last"].get("faults") or []]}
     if isinstance(got.get("returned"), dict):
         out["returned"] = {str(k): [str(n) for n in v] for k, v in got["returned"].items() if isinstance(v, list)}
     if isinstance(got.get("asked_again"), dict):
         out["asked_again"] = {str(n): {"of": str(a.get("of") or ""), "settings": [str(x) for x in a.get("settings") or []]}
                               for n, a in got["asked_again"].items() if isinstance(a, dict)}
     return out
+
+
+def taken_up(ledger: dict[str, Any], round_ended: int) -> dict[str, Any]:
+    """``ledger`` (:func:`sent`) without a send-back no round of the coding agent took up: the agent's last round that ended
+    (``round_ended``) is still the one the fault was found after, so the quest was stopped before a round with it ended. The
+    agent has not failed to repair it, and it is sent (again)."""
+    last = ledger.get("last") or {}
+    if not last.get("faults") or last.get("round") != round_ended:
+        return ledger
+    out = {k: v for k, v in ledger.items() if k != "last"}
+    return {**out, "faults": [k for k in ledger["faults"] if k not in last["faults"]], "count": max(0, ledger["count"] - 1)}
 
 
 async def baseline_answer(executor: Any, python: Any, quest_root: Path, module: str, block: dict[str, Any], *,

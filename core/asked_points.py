@@ -57,6 +57,16 @@ def scope_point(data: dict[str, Any]) -> list[str]:
     return [SCOPE + " ".join(scope.split())] if isinstance(scope, str) and scope.strip() else []
 
 
+def said_before(data: dict[str, Any]) -> str:
+    """What the commission says of the study, for the check of the paper's claims: what was known or done beforehand and why a
+    choice was made stand nowhere in the study's own record, so a paper that disclosed an earlier run as it was asked to lost
+    the sentence as one nothing supports. ``""`` when there is no commission."""
+    asked = points(data) + scope_point(data)
+    return ("WHAT WAS SAID OF THE STUDY BEFORE IT RAN (by the person who ordered it; it counts only for what was known, done or "
+            "changed before this study and for the reason of a choice, never for what the study did or found):\n"
+            + numbered(asked)) if asked else ""
+
+
 def reasons(protocol: Any) -> str:
     """Why the plan chose what it did, in its own words (its ``simplifications`` and its precision target), one line each, for
     the step that adds what the paper leaves out: the record of the run holds what was chosen, never why. ``"(none)"``."""

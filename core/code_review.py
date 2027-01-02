@@ -2148,7 +2148,8 @@ def flagged_checks(quest_root: Path, code_dir: Path, names: list[str]) -> dict[s
     record = load(quest_root)
     if not record:
         return {}
-    if "problems" in record and record.get("version") == version(code_dir) and not record.get("final"):
+    if ("problems" in record and record.get("version") == version(code_dir) and not record.get("final")
+            and not record.get("not_tested")):
         return {}  # a reading in progress: the gate has not finished with this version
     out: dict[str, str] = {}
     by_item = _checks_by_item(quest_root)

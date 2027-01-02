@@ -3970,6 +3970,7 @@ class RunChecksMixin:
         (its kind and quantity; for the study's own analysis, what it stopped with), on a counter of its own in ``.fi/small_run.json`` capped by
         ``engine.exec_reflect_max_iterations``; it never spends a crash repair, and a spent crash counter never blocks it. After that, and for everything a small sample can explain, a line in plan.md and
         run.log and a fact for the code's reader. Nothing here stops the quest. ``None`` to go on."""
+        from . import agent_coder as _agent_coder
         from . import optimise as _optimise
         from . import small_run as _small
 
@@ -3998,6 +3999,10 @@ class RunChecksMixin:
         if not faults:
             return None
         ledger = _small.sent(_small.read_record(self.quest_root))  # type: ignore[attr-defined]
+        agents_round = (_agent_coder.last_round_ended(self.quest_root)  # type: ignore[attr-defined]
+                        if getattr(self, "_repairs_go_to", "") == "agent" else None)
+        if agents_round is not None:
+            ledger = _small.taken_up(ledger, agents_round)
         if (self.quest_root / _optimise.UNREAD_SENT).is_file():  # type: ignore[attr-defined]
             # sent once already (here or by the search's coarse scan): once per quest, whichever found it
             ledger["faults"] = [*ledger["faults"], _small.design_fault_key()]
@@ -4015,6 +4020,7 @@ class RunChecksMixin:
                                                          for f in to_send if f.fact == _small.NEVER and f.script != "derive.py"}}
             _small.update_record(self.quest_root, **{_small.SENT: {  # type: ignore[attr-defined]
                 "faults": ledger["faults"] + [f.key for f in to_send], "count": ledger["count"] + 1,
+                **({"last": {"round": agents_round, "faults": [f.key for f in to_send]}} if agents_round is not None else {}),
                 **{k: v for k, v in ledger.items() if k == "asked_again"}, **({"returned": then} if then else {})}})
             for f in faults:
                 if f not in to_send and not (f.send and f.key not in ledger["faults"]):

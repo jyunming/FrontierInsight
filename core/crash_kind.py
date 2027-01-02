@@ -56,9 +56,8 @@ _AUTH_WORDS = ("invalid api key", "invalid_api_key", "incorrect api key", "did n
                "token has expired", "token is expired")
 #: Read only from an error that carries no HTTP answer (a CLI's or the bridge's text): an HTTP 429 is judged by the
 #: provider's own rule, which reads the error's type and code and its Retry-After (a per-minute limit is not a quota).
-_QUOTA_WORDS = ("monthly usage limit", "weekly limit", "session limit", "usage limit reached", "hit your usage limit",
-                "out of credits",
-                "insufficient_quota", "insufficient quota", "exceeded your current quota", "exceeded_current_quota",
+#: A used-up limit is known by the form of its sentence (``core.provider.used_up_limit``), not by a phrase here.
+_QUOTA_WORDS = ("insufficient_quota", "insufficient quota", "exceeded your current quota", "exceeded_current_quota",
                 "payment required", "credit balance", "add usage credits")
 _MODEL_MISSING_WORDS = ("model not found", "model_not_found", "no such model", "unknown model", "not a valid model",
                         "pull model manifest", "is not available for your account")
@@ -212,6 +211,13 @@ def _settings_refusal(exc: BaseException) -> tuple[str, str] | None:
             "Change that setting in the quest's settings, then continue the quest.")
 
 
+def _says_used_up(text: str) -> bool:
+    """A failure's text says that a limit or credit is used up (:data:`_QUOTA_WORDS`, or the sentence of a usage limit)."""
+    from core.provider import used_up_limit
+
+    return any(w in text for w in _QUOTA_WORDS) or used_up_limit(text)
+
+
 def _quota_used_up(exc: BaseException) -> bool:
     """A 429 the provider's own rule reads as a used-up quota or credit (``core.provider._is_exhausted_quota``)."""
     if _status(exc) != 429:
@@ -274,7 +280,7 @@ def _setup(exc: BaseException, provider: str, model: str) -> tuple[str, str] | N
         empty = billing_stop(exc, provider)  # an empty balance, said as that and not as a usage limit
         if empty:
             return f"{empty[0]}.", f"{empty[1]}, then continue the quest."
-    if model_call and (_quota_used_up(exc) or (not has_http_answer and any(w in text for w in _QUOTA_WORDS))):
+    if model_call and (_quota_used_up(exc) or (not has_http_answer and _says_used_up(text))):
         from core.provider import limit_resumes_at
 
         resumes = limit_resumes_at(str(exc))

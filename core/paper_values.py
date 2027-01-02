@@ -1332,7 +1332,7 @@ def _gave(cells: list[dict[str, Any]], metric: str) -> tuple[int, int] | None:
         m = c["metrics"].get(metric)
         if not isinstance(m, dict) or m.get("derived") or not isinstance(m.get("values"), list):
             continue
-        n = sum(_finite(v) for v in m["values"])
+        n = len(_tt._values(m))
         got += n
         none += max(0, len(m["values"]) - n - not_asked(m))
     return (got, got + none) if none else None
@@ -1357,10 +1357,11 @@ def _gave_by(cells: list[dict[str, Any]], metric: str) -> str:
     return "settings" if len(ran) > 1 and max(ran) == 1 else "trials"
 
 
-def _draw_key(rec: Records, c: dict[str, Any], ids: Any, i: int) -> Any:
-    """The random draw behind the ``i``-th value of a cell's metric: its seed in FI's ledger, else a draw of its own (a
-    trial with no recorded seed, or a record that does not say which trial each value is)."""
-    seed = rec.seeds_of(c).get(ids[i]) if ids is not None else None
+def _draw_key(seeds: dict[int, int], c: dict[str, Any], ids: Any, i: int) -> Any:
+    """The random draw behind the ``i``-th value of a cell's metric: its seed in FI's ledger (``seeds``, the cell's
+    :meth:`Records.seeds_of`), else a draw of its own (a trial with no recorded seed, or a record that does not say which
+    trial each value is)."""
+    seed = seeds.get(ids[i]) if ids is not None else None
     return seed if seed is not None else ("own", str(c.get("key")), i)
 
 
@@ -1379,9 +1380,10 @@ def _draw_values(rec: Records, cells: list[dict[str, Any]], metric: str) -> dict
         if not isinstance(raw, (list, tuple)):
             continue
         ids = ids if isinstance(ids, (list, tuple)) and len(ids) == len(raw) else None
+        seeds = rec.seeds_of(c)
         for i, v in enumerate(raw):
             if _finite(v):
-                groups.setdefault(_draw_key(rec, c, ids, i), []).append(float(v))
+                groups.setdefault(_draw_key(seeds, c, ids, i), []).append(float(v))
     return {k: sum(g) / len(g) for k, g in groups.items()}
 
 
@@ -1409,11 +1411,11 @@ def _per_draw_pairs(rec: Records, cells: list[dict[str, Any]], a: str, b: str) -
                 and len(set(ia)) == len(ia) and len(set(ib)) == len(ib)):
             raise _Unfilled(f"{a} and {b} do not say which trial each value is, so they cannot be paired by draw")
         by_b = dict(zip(ib, rb))
-        ids = list(ia)
+        ids, seeds = list(ia), rec.seeds_of(c)
         for i, (t, x) in enumerate(zip(ia, ra)):
             y = by_b.get(t)
             if _finite(x) and _finite(y):
-                groups.setdefault(_draw_key(rec, c, ids, i), []).append((float(x), float(y)))
+                groups.setdefault(_draw_key(seeds, c, ids, i), []).append((float(x), float(y)))
     xs = [sum(p[0] for p in g) / len(g) for g in groups.values()]
     ys = [sum(p[1] for p in g) / len(g) for g in groups.values()]
     return xs, ys

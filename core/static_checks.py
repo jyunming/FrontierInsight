@@ -126,7 +126,10 @@ class StaticChecksMixin:
             used = self._static_counter(name, sha)
             # The coding agent has no round left to make a repair in (its last judgement, or the end of its rounds): a
             # request now could only end the study, so what stands is handled as it is with the chat writer's code.
-            no_one_to_ask = self._repairs_go_to == "agent" and getattr(self, "_no_agent_round_after", False)  # type: ignore[attr-defined]
+            # So is one written down already, in a pass that then found a fault the agent had not been given: the agent
+            # repairs that one, and whether it did is seen only past this check (core/agent_build.py settled_readings).
+            no_one_to_ask = self._repairs_go_to == "agent" and (getattr(self, "_no_agent_round_after", False)  # type: ignore[attr-defined]
+                                                                or name in getattr(self, "_settled_readings", ()))
             while found and used < REPAIRS and not no_one_to_ask:
                 used += 1
                 self._log.warning(  # type: ignore[attr-defined]

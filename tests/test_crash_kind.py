@@ -124,6 +124,7 @@ def _winerror(cls, winerror: int, msg: str, filename: str | None = None):
     (_http(403), "sign in"),
     (_noted(RuntimeError("[FI] HTTP 401: openai did not accept the API key FI sent.")), "sign in"),
     (_noted(RuntimeError("You've hit your weekly limit - resets Mon 9am")), "allowance"),
+    (_noted(RuntimeError("You've hit your 5-hour limit \u00b7 resets 11pm (Europe/Brussels) \u00b7 out of usage credits")), "allowance"),
     (_http(429, {"error": {"type": "insufficient_quota", "message": "You exceeded your current quota"}}), "allowance"),
     (_http(404, {"error": {"message": "model 'gemma9' not found"}}), "does not know the model"),
     (ModuleNotFoundError("No module named 'scipy'", name="scipy"), "not installed (scipy)"),

@@ -42,6 +42,7 @@ _NODE_STAGE = {
     "implement_outline": "code", "implement": "code", "implement_body": "code", "implement_function": "code",
     "implement_function_repair": "code", "implement_module_repair": "code", "code_review_repair": "code",
     "code_review": "code", "oracle_review.code": "code", "code_review.repair": "code", "oracle_review.code.repair": "code",
+    "code_review.finding_test": "code", "oracle_review.code.finding_test": "code",
     "oracle_review.topic": "plan", "breakdown": "plan",
     "execute_reflect": "run", "improve": "run",
     "analyze": "analysis", "cross_check": "analysis",

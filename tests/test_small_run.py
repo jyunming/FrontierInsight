@@ -258,6 +258,20 @@ def test_settings_run_at_once_and_a_costly_part_may_use_the_whole_time(tmp_path:
     assert got.seconds == 3.0 and "ran out" not in got.says()
 
 
+def test_the_values_compared_inside_a_run_are_never_written_out_as_every_combination(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Held as a list of every combination, a plan with four long lists made FI work for minutes after every small run.
+    from core import in_run
+
+    root, grid = _parts_quest(tmp_path)
+    inside = {"way": ["a", "b"], "depth": list(range(40)), "gap": list(range(40)), "pitch": list(range(40))}
+    got = _virtual(monkeypatch, lambda: small_run.run(_Costs([0.1, 0.1, 0.1]), sys.executable, root, "code/simulate.py", grid,
+                                                      deterministic=True, timeout_s=60, at_once=3, in_each_run=inside))
+    assert [s.ok for s in got.settings] == [1, 1, 1]
+    for setting in got.settings:
+        assert isinstance(setting.levels, in_run.Levels) and len(setting.levels) == 2 * 40 ** 3
+
+
 def test_a_setting_that_never_ends_still_times_out_when_settings_run_at_once(tmp_path: Path,
                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
     root, grid = _parts_quest(tmp_path)

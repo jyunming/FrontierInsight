@@ -19,10 +19,11 @@ You are the **Claim Grounding** stage. The paper has been written. Your job is t
 
 **What ran is what the code does, not what the plan says.** The plan under "How the study was run" says what was intended; where the code is shown, it does not ground a claim about how the study was run. If the plan names a method and the code shown does something else or nothing (a heuristic, a fixed formula or noise in place of the named process), the claim is `unsupported`, and `evidence` says what the code does instead.
 
-Five things in that section count as what ran, besides the code:
+Six things in that section count as what ran, besides the code:
 - **WHAT FI RAN (FI's own record)**: the settings FI ran and the trials per setting. FI's engine runs the trials, so those facts are not in the code. A claim about which settings were run, how many trials each had or how many runs there were in all is `experiment` when this record shows it. Without such a record (a run the script drove itself), the plan's settings and counts ground such a claim only when the code shown does the loop and the counts.
 - **The engine's verdicts on the checks of correctness** (the paragraph under "How the study was run" that begins "Before the main run the engine checked"): a claim that a check ran, passed or failed, and the check's own numbers in that paragraph, are grounded by them as if they were in the evidence block. A check the note says is not shown cannot ground a claim that it passed.
 - **What FI told the writer about this study**: a claim that a check was made, failed, was not decided or could not be judged, and why, is `experiment` when this record says so.
+- **What was said of the study before it ran** (given for some studies): it grounds, as `experiment`, a claim about what was known, done or changed before this study, and the reason for a choice. It shows nothing else: what it wants shown, met, found or stated is no evidence that it was, and a number it gives for a result, an earlier one too, grounds no claim.
 - **The figure list**, for what a figure draws.
 - **The code**, for everything else about the method.
 

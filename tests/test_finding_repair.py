@@ -236,6 +236,43 @@ def test_a_failing_test_then_a_repair_that_passes_it_is_kept(tmp_path: Path) -> 
     assert [(w, k) for w, k, _n in run.asked] == [("code", "test"), ("code", "repair")]
 
 
+PASSING = "import spring\n\ndef test_q():\n    assert spring.quality(2, 3, 2) is not None, 'nothing came back'\n"
+
+
+def test_findings_of_an_agents_code_are_all_tested_and_the_shown_ones_handed_over_together(tmp_path: Path) -> None:
+    run = Run(tmp_path, [{"id": "F-1"}, {"id": "F-2"}, {"id": "F-3"}],
+              {"code:test": [_block(FAILING), _block(PASSING), _block(PASSING)], "other:test": [_block(FAILING), _block(PASSING)]},
+              other="reader")
+    given: list[list[str]] = []
+    run.env.hand_over = lambda shown: given.append([i["id"] for i in shown])
+    assert run.go() == [] and given == [["F-1", "F-2"]], "every shown finding goes in one round"
+    assert not any(kind == "repair" for _who, kind, _n in run.asked), "no model is asked to repair the agent's code"
+    assert run.record["issues"]["F-2"]["demonstrated"] is True and run.record["issues"]["F-3"]["outcome"] == "not demonstrated"
+    assert all(run.record["issues"][f]["test"] and run.record["issues"][f]["failure"] for f in given[0])
+
+
+def test_a_finding_shown_before_is_handed_over_when_the_requests_are_spent(tmp_path: Path) -> None:
+    from core import code_review
+
+    shown = {"demonstrated": True, "failure_kind": fr._issues.ASSERTION, "test": "t.py", "failure": "f"}
+    run = Run(tmp_path, [{"id": "F-1"}, {"id": "F-2", **shown}], {})
+    run.record["finding_calls"] = code_review.MAX_FINDING_CALLS
+    given: list[str] = []
+    run.env.hand_over = lambda issues: given.extend(i["id"] for i in issues)
+    run.go()
+    assert given == ["F-2"] and run.asked == []
+
+
+def test_a_test_the_other_model_is_asked_for_is_not_named_a_repair() -> None:
+    from core.agent_build import writes_code
+
+    for node in ("code_review", "oracle_review.code"):
+        assert not writes_code(fr.request_node(node, "other", "test")) and writes_code(fr.request_node(node, "other", "repair"))
+        assert fr.request_node(node, "other", "test").startswith(node + "."), "it goes to the model named for the step"
+    assert fr.request_node("code_review", "code", "test") == "implement.finding_test"
+    assert writes_code(fr.request_node("code_review", "code", "repair"))
+
+
 SWALLOWS = ("import spring\n\ndef test_q():\n    try:\n        v = spring.quality(2, 3, 2)\n    except Exception:\n"
             "        v = None\n    assert v == 3.5, 'the factor is wrong'\n")
 

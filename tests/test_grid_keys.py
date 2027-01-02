@@ -745,10 +745,12 @@ def _flags(files: dict[str, str]) -> list[tuple[str, int, str]]:
               '        return cfg["rate"]\n    return helper(cell)\n'}, []),
     ({"a.py": 'def run_cell(cell):\n    clone = dict(cell, rate_hz=1)\n    def helper():\n        return clone["rate_hz"]\n'
               '    return helper()\n'}, []),
-    # bound twice: no proof the closure does not see the cell (decision change: it was dropped before)
+    # bound twice: the closure sees what the name holds where the closure is defined, and every later binding of it
     ({"a.py": 'def run_cell(cell):\n    settings = cell\n    settings = {"rate": 1}\n    def helper():\n'
-              '        return settings.get("rate_hz", 1.0)\n    return helper()\n'}, [("a.py", 5, "rate_hz")]),
-], ids=["object-method", "lexical-shadowing", "copy-own-key-closure", "rebound-closure"])
+              '        return settings.get("rate_hz", 1.0)\n    return helper()\n'}, []),
+    ({"a.py": 'def run_cell(cell):\n    settings = {"rate": 1}\n    def helper():\n'
+              '        return settings.get("rate_hz", 1.0)\n    settings = cell\n    return helper()\n'}, [("a.py", 4, "rate_hz")]),
+], ids=["object-method", "lexical-shadowing", "copy-own-key-closure", "rebound-closure", "closure-rebound-later"])
 def test_the_second_reviews_inputs_get_the_name_rules_verdict(files: dict[str, str], want: list) -> None:
     assert _flags(files) == want
 
@@ -903,6 +905,170 @@ def test_a_function_only_called_by_name_is_not_one_a_call_through_a_variable_rea
     assert _names({"simulate.py": src}, ROW_PLAN) == []
 
 
+# ---- one name used for two things in one function: a read is judged by what the name holds where it is read -------------
+
+TWO_USES = '''\
+def main(record, names):
+    table = []
+    for n in names:
+        c = {k: 2.0 * len(n) for k in ("first_rate", "last_rate")}
+        table.append([n, c["first_rate"], c.get("last_rate", 0.0)])
+    for entry in record["cells"]:
+        c = entry["cell"]
+        table.append([c["rate"], c["size"]])
+    return table
+'''
+
+
+def test_a_name_that_is_the_cell_in_one_loop_and_the_codes_own_dict_in_another_is_judged_in_each() -> None:
+    """A live study stopped on this shape: the keys of the dict one loop builds were called settings the study lacks,
+    because a later loop gives the same name FI's cell."""
+    assert _names({"experiment.py": TWO_USES}) == []
+    wrong = TWO_USES.replace('c["rate"]', 'c.get("rat", 1.0)')
+    assert _names({"experiment.py": wrong}) == [("experiment.py", ("rat",))]
+
+
+OWN_THEN_CELL = "def run_cell(cell, rows=()):\n{body}\n    return {{'y': cell['rate']}}\n"
+
+
+@pytest.mark.parametrize("body", [
+    "    if rows:\n        c = {'rate_mean': 1.0}\n        print(c['rate_mean'])\n    else:\n        c = cell\n        print(c.get('rat', 1))",
+    "    if rows:\n        c = {'rate': 1.0}\n    else:\n        c = cell\n    print(c.get('rat', 1))",
+    "    c = {'rate': 1}\n    for i in range(2):\n        print(c.get('rat', 1))\n        c = cell",
+    "    c = {'rate': 1}\n    for i in range(3):\n        if i:\n            print(c.get('rat', 1))\n        c = cell\n"
+    "        if i < 2:\n            continue\n        c = {}",
+    "    c = {'rate': 1}\n    while True:\n        c = cell\n        if rows:\n            break\n        c = {}\n    print(c.get('rat', 1))",
+    "    c = {'rate': 1}\n    try:\n        c = cell\n        print(rows[0])\n        c = {}\n    except IndexError:\n        print(c.get('rat', 1))",
+    "    c = cell\n    print(c.get('rat', 1))\n    with open('a') as c:\n        print(c.get('rate_mean', 0))",
+    "    c = cell\n    print(c.get('rat', 1))\n    c, n = {'rate_mean': 1.0}, 2\n    print(c.get('rate_mean', 0))",
+    "    c = cell\n    print(c.get('rat', 1))\n    for c in [{'rate_mean': 1.0}]:\n        print(max([1, 2], key=lambda k: k * c['rate_mean']))",
+], ids=["each-branch", "after-branches", "next-pass", "continue", "break", "except", "with-target", "tuple-target",
+        "lambda-in-loop"])
+def test_a_binding_gives_a_name_the_cell_only_where_it_can_reach(body: str) -> None:
+    assert _names({"simulate.py": OWN_THEN_CELL.format(body=body)}) == [("simulate.py", ("rat",))]
+
+
+@pytest.mark.parametrize("body", [
+    "    c = {k: float(v) for k, v in cell.items()}",
+    "    names, c = set(cell), {**{'rate': 1}, **cell}",
+    "    c = (rows[0].get('cell') if rows else cell) or {}",
+    "    c = dict(cell)\n    c['rate_twice'] = 2 * c['rate']\n    print(c['rate_twice'])",
+    "    c = {k: float(cell[k]) for k in ('rate', 'size')}",
+], ids=["copy-by-items", "tuple-assignment", "or-empty", "given-a-key", "a-part-of-it"])
+def test_the_cell_kept_in_another_form_is_still_the_cell(body: str) -> None:
+    src = OWN_THEN_CELL.format(body=body + "\n    print(c.get('rat', 1))")
+    assert _names({"simulate.py": src}) == [("simulate.py", ("rat",))]
+
+
+ROW_OF_BOTH = """def main(record):
+    rows = []
+    for e in record:
+        {build}
+        rows.append(row)
+    for r in rows:
+        print(r["rate"], r["score_mean"], r.get("rat", 1))
+"""
+
+
+@pytest.mark.parametrize("build", [
+    'row = {**e["cell"], **e["metrics"]}',
+    'row = dict(e["cell"], **e["metrics"])',
+    'row = dict(e["cell"]); row.update(e["metrics"])',
+    'row = {k: e["cell"][k] for k in ("rate", "size")}; row.update(e["metrics"])',
+    'row = {k: v for k, v in e["cell"].items()}; row |= e["metrics"]',
+    'row = dict(e["cell"]); row.update({"score_mean": 1.0}, n=2)',
+    'row = dict(e["cell"])\n        for name in e["metrics"]: row[name] = e["metrics"][name]',
+], ids=["spread", "dict-spread", "update", "part-update", "or-equals", "update-written-out", "by-computed-key"])
+def test_a_row_made_of_the_setting_and_the_results_may_hold_any_name_but_a_hidden_misspelling_is_found(build: str) -> None:
+    """The row also holds results, so a plain read of a name the grid lacks is no fault; one with a default still hides a
+    misspelt setting."""
+    assert _names({"experiment.py": ROW_OF_BOTH.format(build=build)}) == [("experiment.py", ("rat",))]
+
+
+@pytest.mark.parametrize("read, want", [
+    ('row["rat"] if "rat" in row else 1.0', True), ('row.get("rat") or 1.0', True), ('row["rat"]', False),
+    ('row.get("rate_mean", 0.0)', False), ('row["rate_mean"] if "rate_mean" in row else 0.0', False),
+], ids=["tested", "or", "plain", "a-result", "a-result-tested"])
+def test_a_name_no_dict_of_the_code_is_given_is_not_one_of_the_results_in_such_a_row(read: str, want: bool) -> None:
+    """Whether the row can hold the name as a result is read from the code: some dict of it is given that name."""
+    sim = "def run_cell(cell):\n    return {'rate_mean': 2.0 * cell['rate']}\n"
+    row = f'def main(record):\n    for e in record:\n        row = {{**e["cell"], **e["metrics"]}}\n        print({read})\n'
+    assert _names({"simulate.py": sim, "experiment.py": row}) == ([("experiment.py", ("rat",))] if want else [])
+
+
+@pytest.mark.parametrize("body", [
+    "    c = {'steps': 5} | cell\n    print(c.get('rat', 1))",
+    "    c = dict({'steps': 5}, **cell)\n    print(c.get('rat', 1))",
+    "    import copy\n    c = {'rate_mean': 1}\n    print(c['rate_mean'])\n    c = copy.deepcopy(cell)\n    print(c.get('rat', 1))",
+    "    def f(c=cell):\n        return c.get('rat', 1)\n    print(f())",
+    "    cell or (cell := {})\n    print(cell.get('rat', 1))",
+    "    c = cell\n    (c := {}) if rows else 0\n    print(c.get('rat', 1))",
+    "    @register(cell.get('rat', 1))\n    def f():\n        return 1",
+    "    class A(Base, size=cell.get('rat', 1)):\n        pass",
+    "    c = cell\n    try:\n        print(1)\n    finally:\n        print(c.get('rat', 1))\n    c = {'rate_mean': 1}\n    print(c['rate_mean'])",
+    "    c = {'rate_mean': 1}\n    try:\n        print(c['rate_mean'])\n    finally:\n        c = cell\n    print(c.get('rat', 1))",
+], ids=["or-operator", "dict-over-defaults", "deepcopy", "default-of-a-def", "or-walrus", "choice-walrus", "decorator",
+        "class-keyword", "read-in-finally", "bound-in-finally"])
+def test_the_other_places_and_copies_a_misspelt_setting_is_read_in(body: str) -> None:
+    assert _names({"simulate.py": OWN_THEN_CELL.format(body=body)}) == [("simulate.py", ("rat",))]
+
+
+def test_what_a_try_gives_a_name_stands_after_a_finally_that_does_not_use_it() -> None:
+    body = "    c = cell\n    try:\n        c = {'rate_mean': 1}\n    finally:\n        print('done')\n    print(c['rate_mean'])"
+    assert _names({"simulate.py": OWN_THEN_CELL.format(body=body)}) == []
+
+
+def test_finally_blocks_one_inside_another_are_read_in_time() -> None:
+    import time
+
+    src = "def run_cell(cell):\n"
+    for i in range(18):
+        pad = "    " * (i + 1)
+        src += f"{pad}try:\n{pad}    x = 1\n{pad}finally:\n"
+    src += "    " * 19 + "y = cell.get('rat', 1)\n"
+    start = time.perf_counter()
+    assert _names({"simulate.py": src}) == [("simulate.py", ("rat",))]
+    assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize("again", ["normalised(settings)", "load()", "settings or {}"])
+def test_the_repair_guard_keeps_its_name_rule_when_the_setting_is_made_again(again: str) -> None:
+    """The plan's constant must not become the swept setting, also where the helper first gives ``settings`` a new value."""
+    old = (f"def helper(settings):\n    settings = {again}\n    reference = settings.get('reference_rate', 80)\n"
+           "    return reference\n")
+    new = old.replace("settings.get('reference_rate', 80)", "settings['swept_rate']")
+    plan = {"grid": {"swept_rate": [1, 2]}}
+    design = {"text": "a declared reference rate of 80", "protocol": plan}
+    assert gk.rejects({"x.py": old}, {"x.py": new}, plan, design)
+    assert not gk.rejects({"x.py": old}, {"x.py": old}, plan, design)
+
+
+def test_a_default_the_code_puts_under_the_cell_is_a_default() -> None:
+    """``full["rat"]`` is answered by the code's defaults, silently; ``full["steps"]`` is the code's own number, like no setting."""
+    src = ('DEFAULTS = {"rat": 1.0, "steps": 5}\n\n\ndef run_cell(cell):\n    full = {**DEFAULTS, **cell}\n'
+           '    return {"y": full["rat"] * full["steps"]}\n')
+    assert _names({"simulate.py": src}) == [("simulate.py", ("rat",))]
+
+
+@pytest.mark.parametrize("value, want", [
+    ('cell["rat"] if "rat" in cell else cell["rate"]', []),
+    ('float(cell["rate"]) if "rate" in cell else float(cell["rat"])', []),
+    ('cell["rate"] if "rat" not in cell else cell["rat"]', []),
+    ('cell.get("rate", 1) if "rate" not in cell else cell.get("rat", 1)', [("simulate.py", ("rat",))]),
+    ('cell["rat"] if "rat" in cell else cell["rats"]', [("simulate.py", ("rat", "rats"))]),
+    ('cell.get("rat", 1) if "size" in cell else cell["rate"]', [("simulate.py", ("rat",))]),
+], ids=["second-known", "first-known", "not-in", "not-in-the-wrong-way", "neither-known", "test-of-another-name"])
+def test_two_spellings_told_apart_by_a_test_are_one_read(value: str, want: list) -> None:
+    assert _names({"simulate.py": f"def run_cell(cell):\n    return {{'y': {value}}}\n"}) == want
+
+
+def test_a_function_that_returns_the_cell_gives_it_back_and_one_that_returns_results_does_not() -> None:
+    src = ("def checked(c):\n    return {k: float(v) for k, v in c.items()}\n\n\ndef simulate(c):\n    return {'rate_mean': c['rate']}\n\n\n"
+           "def run_cell(cell):\n    cell = checked(cell)\n    y = cell.get('rat', 1)\n    cell = simulate(cell)\n"
+           "    return {'y': y + cell.get('rate_mean', 0)}\n")
+    assert _names({"simulate.py": src}) == [("simulate.py", ("rat",))]
+
+
 @pytest.mark.asyncio
 async def test_with_the_coding_agent_a_misread_name_is_its_to_repair_until_it_has_no_round_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -916,6 +1082,12 @@ async def test_with_the_coding_agent_a_misread_name_is_its_to_repair_until_it_ha
     with pytest.raises(RepairForAgent) as sent:
         await eng._static_gate({})
     assert sent.value.check == "execute_reflect:grid_keys" and asked == []
+    # written down already, in a pass that then found a fault the agent had not been given: not asked about again
+    eng._settled_readings = frozenset({"grid_keys"})
+    assert await eng._static_gate({}) is None and asked == []
+    eng._settled_readings, eng._static_checked_sha = frozenset({"undefined_names"}), None
+    with pytest.raises(RepairForAgent):
+        await eng._static_gate({})
     eng._no_agent_round_after = True
     assert await eng._static_gate({}) is None and asked == []
     record = json.loads((eng.quest_root / "needs" / "grid_keys_check.json").read_text(encoding="utf-8"))

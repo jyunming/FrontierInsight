@@ -2664,6 +2664,10 @@ class Env:
     #: "values": [first, second]}``; ``None`` for a study without a search or when it could not be measured (see
     #: :func:`design_blind`).
     design_response: Callable[[], Awaitable[dict[str, Any] | None]] | None = None
+    #: The code is a coding agent's: every finding a test showed in this pass is given to it at once, in place of a repair
+    #: here (``Engine._findings_to_agent``, which ends the pass by raising while the agent has a round left). ``None``: the
+    #: repairs are asked for here, one finding at a time.
+    hand_over: Callable[[list[dict[str, Any]]], None] | None = None
     last_spend: Any = None  # (issue, kind) of the request :func:`spend` counted last, for :func:`refund`
     changed: list[str] = field(default_factory=list)
     baseline: dict[str, str] = field(default_factory=dict)
@@ -2768,6 +2772,13 @@ def refund(env: Env) -> None:
 class NotAsked(Exception):
     """A model call that failed (the provider gave an error, not an answer). It is no answer, so nothing is judged on it:
     the request counted for it is given back, the try is recorded as "not asked" and the finding stays open."""
+
+
+def never_answered(record: dict[str, Any]) -> list[str]:
+    """The ids of the findings still open only because the last request for them failed (``not_asked``): no model answered
+    it, so nothing was shown about them either way and a later pass has to ask again."""
+    return [str(i.get("id")) for i in _issues.open_issues(record)
+            if i.get("not_asked") and i.get("outcome") in (_issues.OPEN, _issues.REOPENED) and not i.get("plan_conflict")]
 
 
 async def _ask(env: Env, prompt: str, who: str, kind: str) -> str:
@@ -3957,8 +3968,19 @@ async def repair_for_rerun(env: Env, issue: dict[str, Any], rel: str, detail: st
     return dict(env.tried)
 
 
+def request_node(review_node: str, who: str, kind: str) -> str:
+    """The name a request of this module is made under: the step's model is found by it, and in agent mode a request that
+    repairs the code is refused by it (:func:`core.agent_build.writes_code`). A test the other model is asked for changes no
+    code, so it is never named a repair: named so, it was refused in a real study, the agent was told only that "a check"
+    had failed, twice, and the study ended with its rounds used and the finding not even tested."""
+    if kind == "test":
+        return f"{review_node}.finding_test" if who == "other" else "implement.finding_test"
+    return f"{review_node}.repair" if who == "other" else "implement.finding_repair"
+
+
 async def repair_issues(env: Env) -> list[str]:
-    """One pass over the open issues of the latest reading, result-changing ones first. Returns the files changed."""
+    """One pass over the open issues of the latest reading, result-changing ones first. Returns the files changed. With
+    ``env.hand_over`` every issue is tested first and the shown ones are handed over together: nothing is repaired here."""
     from . import code_review as _review
 
     order = _issues.ranked(env.record)
@@ -3967,7 +3989,12 @@ async def repair_issues(env: Env) -> list[str]:
         return []
     env.baseline = await env.snapshot()
     env.baseline_static = env.static()
+    shown: list[dict[str, Any]] = []
     for issue in todo:
+        issue.pop("not_asked", None)  # of an earlier pass: what this one cannot ask is marked again
+        if env.hand_over is not None and _issues.shown_by_assertion(issue):
+            shown.append(issue)  # shown in an earlier pass: no request is needed, so none of the limits below leaves it out
+            continue
         if not issue.get("changes_result") and int(env.record.get("finding_calls") or 0) >= MINOR_LIMIT:
             issue["note"] = "changes nothing the study reports: recorded, not repaired"
             continue
@@ -3984,6 +4011,14 @@ async def repair_issues(env: Env) -> list[str]:
                     continue
             except NotAsked:
                 continue  # no answer: the finding stays open for the next pass
+        if env.hand_over is not None:
+            shown.append(issue)
+            continue
         await repair_issue(env, issue, rel)
         env.save()
+    if env.hand_over is not None and shown:
+        try:
+            env.hand_over(shown)
+        finally:  # what it marks is kept also when it ends the pass
+            env.save()
     return list(env.changed)

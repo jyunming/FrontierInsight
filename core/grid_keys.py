@@ -12,7 +12,7 @@ check), and nothing else: no read is judged because of what a variable is called
 ways only: as the first parameter of the trial contract's entry points (``run_cell`` / ``run_trial``,
 ``core/trial_runner.py``) and in its per-cell record (``<expression>["cell"]`` / ``<expression>.get("cell")``, how the
 analysis reads a cell out of FI's record). From there FI follows the dict through names assigned from it or from a copy
-of it (``dict(cell)``, ``dict(cell, k=v)``, ``{**cell, "k": v}``) and through the calls of the code's own functions and
+of it (``dict(cell)``, ``dict(cell, k=v)``, ``{**cell, "k": v}``, ``DEFAULTS | cell``, ``copy.deepcopy(cell)``) and through the calls of the code's own functions and
 classes that it resolves for certain (also ``functools.partial(f, cell)`` / an executor's ``pool.submit(f, cell)``): a
 parameter the cell reaches holds it whatever it is called. A call through a variable or a table (``fn(cell)`` after ``for
 fn in CHECKS``, ``TABLE[k](cell)``) reaches the functions the table it comes from lists (:meth:`_Calls.dispatched`); any other
@@ -20,22 +20,30 @@ call FI cannot resolve for certain (a name bound twice, ``map(f, [cell])``, a th
 code is not judged, however it is called: the ``cell`` parameter of a helper that is given the results of a run, a
 ``settings`` dict the code builds itself, a loop variable called ``cell`` over the script's own summaries.
 
-A name stops holding the cell only on certain ground: it is given a dict of the code's own (:func:`_given_other`), a loop
-or comprehension binds it again over something that is not FI's cells (:func:`_rebound`), or the copy carries keys the
-code added itself (:func:`_own_keys`: ``clone = dict(cell, extra=1)``, ``clone["extra"]`` is the code's own). What the trace
-does not see is not judged: a dict the code fills from the cell afterwards (``full = dict(DEFAULTS)``, then
-``full.update(cell)``), an attribute the cell is stored in, a function's return value, a function called by a string. A
-list the code appends copies of the cell to is followed, and so is a loop over it.
+What a name holds is decided at each place of the code, not once for the function (:class:`_Flow`): a name holds the
+cell only where a binding that can reach the place gives it the cell, through branches, loops, ``try``, ``break`` and
+``continue``, and nested functions. One name may hold the cell in one loop and a dict of the code's own in another, and
+each read is judged by what the name holds there. A key the code gives a copy itself (``clone = dict(cell, extra=1)``,
+``clone["extra"] = 1``) is the code's own where every way to the read gives it. A copy the code then adds keys to that
+FI cannot name (``{**entry["cell"], **entry["metrics"]}``, ``row.update(results)``, ``row[name] = ...``) may hold any
+name the code writes: a read of it is judged when it can hide a misspelt setting (a default, a ``"k" in row`` test, a caught
+error) and no dict of the code is given that name anywhere. What the code puts under the
+cell (``{**DEFAULTS, **cell}``) is read only where the cell lacks the name: every read of it is a read with a default.
+What the trace does not see is not judged: a dict the code fills from the cell afterwards (``full = dict(DEFAULTS)``,
+then ``full.update(cell)``), an attribute the cell is stored in, a cell kept in a tuple or a dict with something else, a
+function called by a string. A list the code appends copies of the cell to is followed, and so is a loop over it, and so
+is what a function returns to a call FI resolves for certain.
 
 The repair guard (:func:`substituted`) is handed one file, with no other file to follow the cell through, and keeps the
 name rule for its own question: a parameter named ``cell`` / ``setting`` / ``settings`` holds a setting.
 
 What counts as a read: ``setting["k"]`` and ``setting.get("k"[, default])`` with a literal ``k``. Names written in a
-chain of fallbacks (``cell.get("a", cell.get("b", 1.0))`` or ``cell.get("a") or cell.get("b")``) are one read that is
-satisfied by any one of them, so a code that accepts several spellings is flagged only when none of them is a name
-the study has. The fields of FI's per-cell record itself (``cell``, ``key``, ``metrics`` ...) are not settings. The check
-is conservative: a read with a fallback value of a name that is like none of the study's settings is an optional setting
-the study never sets, and is left alone; a computed key, ``in`` tests, ``**`` spreads and a function called by a string are not followed.
+chain of fallbacks (``cell.get("a", cell.get("b", 1.0))``, ``cell.get("a") or cell.get("b")`` or ``cell["a"] if "a" in cell
+else cell["b"]``) are one read that is satisfied by any one of them, so a code that accepts several spellings is flagged
+only when none of them is a name the study has. The fields of FI's per-cell record itself (``cell``, ``key``, ``metrics``
+...) are not settings. The check is conservative: a read with a fallback value of a name that is like none of the study's
+settings is an optional setting the study never sets, and is left alone; a computed key, ``in`` tests, ``**`` spreads and
+a function called by a string are not followed.
 
 A constant the plan itself defines is not a setting the study lacks. ``cell.get("baseline_rate", 80.0)`` reads a name the grid does
 not have, and its only likeness to the swept ``rate`` is a shared word; when the plan states that very number as the value of that name (a structured field, or one short clause such as
@@ -50,7 +58,7 @@ import ast
 import difflib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -115,31 +123,18 @@ def _is_record_get(node: ast.AST) -> bool:
             and bool(node.args) and _const_str(node.args[0]) == "cell")
 
 
-def _setting_like(node: ast.AST, names: set[str]) -> bool:
-    if isinstance(node, ast.Name):
-        return node.id in names
-    if _is_record_get(node):
-        return True
-    if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Attribute) and node.func.attr == "copy":
-            return _setting_like(node.func.value, names)
-        if isinstance(node.func, ast.Name) and node.func.id == "dict" and len(node.args) == 1 and not node.keywords:
-            return _setting_like(node.args[0], names)
-    return False
-
-
-def _read_of(node: ast.AST, names: set[str]) -> tuple[str, ast.AST | None] | None:
-    """``(the key, the default expression)`` when ``node`` reads a setting by a literal key, else ``None``."""
-    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load) and _setting_like(node.value, names):
-        key = _const_str(node.slice)
-        return (key, None) if key is not None else None
-    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _GET and node.args
-            and _setting_like(node.func.value, names)):
-        key = _const_str(node.args[0])
-        if key is None:
-            return None
-        return key, node.args[1] if len(node.args) > 1 else None
-    return None
+def _read_of(node: ast.AST, flow: _Flow) -> tuple[str, ast.AST | None] | None:
+    """``(the key, the default expression)`` when ``node`` reads a setting by a literal key the code did not give it itself,
+    else ``None``."""
+    key: str | None = None
+    default: ast.AST | None = None
+    base: ast.AST | None = None
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+        base, key = node.value, _const_str(node.slice)
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _GET and node.args:
+        base, key, default = node.func.value, _const_str(node.args[0]), node.args[1] if len(node.args) > 1 else None
+    held = flow.cell(base)
+    return (key, default) if key is not None and held and key not in held.own else None
 
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -169,108 +164,55 @@ def _locals(fn: ast.AST) -> set[str]:
     return own - declared
 
 
-def _grown(scope: ast.AST, names: set[str], copies: bool = True) -> set[str]:
-    """``names`` with every name ``scope`` assigns from a setting or a copy of one (``c = cell``, ``c = entry["cell"]``;
-    with ``copies`` also ``c = dict(cell, k=v)``, ``c = {**cell, ..}``): the names that hold a setting in it. Without
-    ``copies`` it is the name rule's growth (the repair guard's), which also takes every loop variable called ``cell`` over
-    anything but the script's own summaries."""
-    names = set(names)
-    nodes = sorted(_own_nodes(scope), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
-    for node in nodes:
-        if isinstance(node, ast.Assign) and (_carries(node.value, names) if copies else _setting_like(node.value, names)):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
-        elif (copies and isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name)
-              and _cells_of(node.iter, names, nodes)):
-            names.add(node.target.id)
-        elif (not copies and isinstance(node, ast.For) and isinstance(node.target, ast.Name)
-              and node.target.id in SETTING_NAMES and not _fresh_summaries(node.iter, nodes)):
-            names.add(node.target.id)
-    return names
-
-
-def _given_other(scope: ast.AST, names: set[str]) -> dict[int, set[str]]:
-    """For each node of ``scope``, the names holding a setting that the scope has given something else before it, for
-    certain: a statement of the scope's own body (not inside an ``if``, a loop or a ``try``) that assigns the name a value
-    made without the cell, one that names no setting and reads no record cell (``settings = cell`` then ``settings =
-    {"rate": 1}``; not ``settings = normalise(settings)``). It counts from the statement after; a later statement that
-    may give the name the cell again (assigns it anywhere) or fills it from the cell (``settings.update(cell)``,
-    ``settings["rate"] = cell["rate"]``) ends it."""
-    out: dict[int, set[str]] = {}
-    gone: set[str] = set()
-
-    def from_cell(nodes: list[ast.AST], name: str) -> bool:
-        return any((isinstance(n, ast.Name) and n.id in names and n.id != name) or _is_record_get(n)
-                   for x in nodes for n in ast.walk(x))
-
-    def filled(stmt: ast.stmt) -> set[str]:
-        """The names ``stmt`` fills with something made from the cell."""
-        out_: set[str] = set()
-        for n in ast.walk(stmt):
-            if isinstance(n, (ast.Assign, ast.AugAssign)):
-                for target in (n.targets if isinstance(n, ast.Assign) else [n.target]):
-                    for sub in ast.walk(target):
-                        if (isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name)
-                                and from_cell([n.value], sub.value.id)):
-                            out_.add(sub.value.id)
-                if (isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name)
-                        and from_cell([n.value], n.target.id)):
-                    out_.add(n.target.id)
-            elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
-                  and from_cell([*n.args, *(k.value for k in n.keywords)], n.func.value.id)):
-                out_.add(n.func.value.id)
-        return out_
-
-    for stmt in getattr(scope, "body", []) if not isinstance(scope, ast.Lambda) else []:
-        if gone:
-            for n in ast.walk(stmt):
-                out[id(n)] = set(gone)
-        stored = {n.id for n in ast.walk(stmt) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-        if (isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None
-                and all(isinstance(x, ast.Name) for x in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]))):
-            if any((isinstance(n, ast.Name) and n.id in names) or _is_record_get(n) for n in ast.walk(stmt.value)):
-                gone -= stored
-            else:
-                gone |= stored & names
-        else:
-            gone -= stored
-        gone -= filled(stmt)
-    return out
-
-
-def _given_settings(fn: ast.Lambda, outer: ast.AST, holders: set[str], parent: dict[int, ast.AST]) -> set[str]:
-    """The parameters of the lambda ``fn`` (in ``outer``, whose names ``holders`` hold a setting) that are handed a
-    setting: by a call of it with one (``(lambda c: ...)(cell)``, or ``f(cell)`` after ``f = lambda c: ...`` in
-    ``outer``), or by a default (``lambda t, c=cell: ...``). A lambda's parameter is not a setting by its name: the
+def _given_settings(fn: ast.AST, outer: ast.AST, flow: _Flow, parent: dict[int, ast.AST]) -> dict[str, Held]:
+    """The parameters of ``fn`` (in ``outer``, already walked by ``flow``) that are handed a setting, with what they hold: by a
+    default (``lambda t, c=cell: ...``, ``def f(c=cell)``), or, for a lambda, by a call of it with one (``(lambda c:
+    ...)(cell)``, or ``f(cell)`` after ``f = lambda c: ...`` in ``outer``). A lambda's parameter is not a setting by its name: the
     ``cell`` of ``max(rows, key=lambda cell: cell["score"])`` is one of the rows."""
     positional = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]
-    given = {a.arg for a, d in zip(fn.args.args[::-1], fn.args.defaults[::-1]) if _setting_like(d, holders)}
-    given |= {a.arg for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults) if d is not None and _setting_like(d, holders)}
+    handed = [*zip(positional[::-1], fn.args.defaults[::-1]), *zip((a.arg for a in fn.args.kwonlyargs), fn.args.kw_defaults)]
     up = parent.get(id(fn))
     calls = [up] if isinstance(up, ast.Call) and up.func is fn else []
     if isinstance(up, ast.Assign) and up.value is fn and len(up.targets) == 1 and isinstance(up.targets[0], ast.Name):
         name = up.targets[0].id
         calls += [n for n in _own_nodes(outer) if isinstance(n, ast.Call) and _is_name(n.func, name)]
     for call in calls:
-        given |= {p for p, arg in zip(positional, call.args) if _setting_like(arg, holders)}  # type: ignore[union-attr]
-        given |= {k.arg for k in call.keywords if k.arg and _setting_like(k.value, holders)}  # type: ignore[union-attr]
+        handed += [*zip(positional, call.args), *((k.arg, k.value) for k in call.keywords if k.arg)]
+    given: dict[str, Held] = {}
+    for name, arg in handed:
+        if got := flow.cell(arg):
+            given[name] = _join(given.get(name), got)  # type: ignore[assignment]
     return given
 
 
 @dataclass(frozen=True)
 class Provenance:
-    """Where FI's cell surely goes in the code of one check (:func:`_provenance`): the ``(script, line, column, parameter)``
-    of each function parameter some call hands the cell to, or a copy of it. A function is the one its call reaches
+    """Where FI's cell surely goes in the code of one check (:func:`_provenance`): ``{(script, line, column, parameter):
+    what it holds}`` for each function parameter some call hands the cell to, or a copy of it, with the keys the code gives
+    the copy itself in every call that does (``helper(dict(cell, extra=1))``). A function is the one its call reaches
     (:class:`_Calls`), not every function of that name.
 
-    ``given``: ``(script, line, column, parameter, name)``: a parameter handed a copy of the cell that the code gives
-    ``name`` itself, by every call that hands it the cell (``helper(dict(cell, extra=1))``, :func:`_own_keys`).
+    ``via``: the first call FI followed the cell through to that parameter, in words (:func:`_origin`)."""
 
-    ``via``: ``(script, line, column, parameter, how)``: the first call FI followed the cell through to that parameter, in
-    words (:func:`_origin`)."""
+    holders: dict[tuple[str, int, int, str], Held]
+    via: dict[tuple[str, int, int, str], str]
+    #: what a call (by the id of its node) gives back, when the function it reaches returns the cell or a copy of it
+    returned: dict[int, Held]
+    #: every key the code writes in any dict, by a literal name (:func:`_written`)
+    writes: frozenset[str] = frozenset()
 
-    holders: frozenset[tuple[str, int, int, str]] = frozenset()
-    given: frozenset[tuple[str, int, int, str, str]] = frozenset()
-    via: frozenset[tuple[str, int, int, str, str]] = frozenset()
+
+def _written(trees: dict[str, ast.Module]) -> frozenset[str]:
+    """Every name the code gives a value under in some dict: ``{"k": v}``, ``x["k"] = v``, ``dict(k=v)``, ``x.update(k=v)``."""
+    out: set[str | None] = set()
+    for node in (n for tree in trees.values() for n in ast.walk(tree)):
+        if isinstance(node, ast.Dict):
+            out.update(map(_const_str, node.keys))
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            out.add(_const_str(node.slice))
+        elif isinstance(node, ast.Call) and _callee(node.func) in ("dict", "update"):
+            out.update(k.arg for k in node.keywords)
+    return frozenset(k for k in out if k)
 
 
 def _where(script: str, fn: ast.AST) -> tuple[str, int, int]:
@@ -663,17 +605,6 @@ class _Calls:
 _EXECUTORS = ("ThreadPoolExecutor", "ProcessPoolExecutor")
 
 
-def _carries(arg: ast.AST, held: set[str]) -> bool:
-    """Whether a call argument hands on FI's cell or a copy of it, also with settings added (``dict(cell, k=v)``,
-    ``{**cell, "k": v}``)."""
-    if _setting_like(arg, held):
-        return True
-    if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name) and arg.func.id == "dict" and len(arg.args) == 1
-            and _setting_like(arg.args[0], held)):
-        return True
-    return isinstance(arg, ast.Dict) and any(k is None and _setting_like(v, held) for k, v in zip(arg.keys, arg.values))
-
-
 def _positional(call: ast.Call) -> list[ast.AST | None]:
     """A call's positional arguments, with ``*(a, b)`` / ``*[a, b]`` written out; ``None`` stands for the arguments
     after any other ``*x``, whose places FI cannot tell."""
@@ -694,32 +625,26 @@ def _provenance(trees: dict[str, ast.Module]) -> Provenance:
     FI hands the code its cell in two ways only: as the first parameter of the trial contract's entry points (``ENTRIES``)
     and in its per-cell record (``entry["cell"]``: the field FI writes the cell under, so a dict the code builds with a
     ``cell`` key is taken for it too). The cell is followed from there through assignments, loops over it, copies (``dict(c)``,
-    ``c.copy()``, ``dict(c, k=v)``, ``{**c, ..}``) and calls across the files, to a fixed point. A call reaches the function
+    ``c.copy()``, ``dict(c, k=v)``, ``{**c, ..}``; :class:`_Flow`) and calls across the files, to a fixed point. A call reaches the function
     :class:`_Calls` resolves it to for certain, with its positional and keyword arguments: ``f(..)``, ``mod.f(..)``,
     ``obj.f(..)`` (less the receiver, :meth:`_Calls.receiver`), a class ``Cls(..)`` as its ``__init__`` (less the receiver),
     and ``functools.partial(f, ..)`` / an executor's ``pool.submit(f, ..)`` (:meth:`_Calls.hands_on`) as ``f(..)``;
     ``f(*(cell,))`` as ``f(cell)``. A call that is not resolved for certain (a function called by a string or a name
     bound more than once, ``map(f, [cell])``, a thread's ``target``) reaches nothing: a parameter holds the cell only
-    when FI has followed it there, never because of what it is called. A key a copy adds is the code's own on a parameter
+    when FI has followed it there, never because of what it is called. A call whose function returns the cell, or a list of
+    cells, holds it again (``cell = checked(cell)``). A key a copy adds is the code's own on a parameter
     only when every call that hands that parameter the cell adds it."""
     calls = _Calls(trees)
-    holders: set[tuple[str, int, int, str]] = set()
-    via: dict[tuple[str, int, int, str], str] = {}
-    given: frozenset[tuple[str, int, int, str, str]] = frozenset()
+    writes = _written(trees)
+    so_far = Provenance({}, {}, {}, writes)
     for _round in range(64):
-        before = len(holders), given
-        so_far = Provenance(frozenset(holders), given=given)
-        offered: dict[tuple[str, int, int, str], list[set[str]]] = {}  # per parameter: the keys each call's copy adds
+        offered: dict[tuple[str, int, int, str], Held] = {}
+        gives: dict[int, Held] = {}  # what a function returns, by the id of its node
+        reached: dict[int, list[ast.AST]] = {}  # the functions a call surely reaches, by the id of the call's node
         for script, tree in trees.items():
-            own_by = _seen_own_keys(tree, script, so_far)
-            for scope, names in _scopes(tree, so_far, script):
-                grown = _grown(scope, names)
+            flow = _Flow(tree, script, so_far)
+            for scope in flow.scopes:
                 nodes = _own_nodes(scope)
-                other = _given_other(scope, grown)
-                own = own_by.get(id(scope), {})
-
-                def adds(arg: ast.AST) -> set[str]:
-                    return _copy_adds(arg) | (own.get(arg.id, set()) if isinstance(arg, ast.Name) else set())
 
                 def alias(func: ast.AST) -> ast.AST:
                     """``f`` of ``f = helper`` (the scope binds ``f`` exactly once, by that assignment): ``helper``."""
@@ -731,14 +656,19 @@ def _provenance(trees: dict[str, ast.Module]) -> Provenance:
                     return func
 
                 for call in nodes:
+                    if isinstance(call, ast.Return) and id(call.value) in flow.held:
+                        gives[id(scope)] = _join(gives.get(id(scope)), flow.held[id(call.value)])  # type: ignore[assignment]
                     if not isinstance(call, ast.Call):
                         continue
-                    held = grown - other.get(id(call), set())
+                    node = call
                     at = f"line {getattr(call, 'lineno', 0)} of `{script}`, in `{getattr(scope, 'name', 'the module')}`"
-                    if calls.hands_on(call.func, scope) and call.args and _callee(call.args[0]):
+                    on = calls.hands_on(call.func, scope)
+                    if on and call.args and _callee(call.args[0]):
                         call = ast.Call(func=call.args[0], args=list(call.args[1:]), keywords=list(call.keywords))
                     call = ast.Call(func=alias(call.func), args=call.args, keywords=call.keywords)
                     sure = calls.reached(script, call.func, scope)
+                    if not on:  # ``functools.partial(f, ..)`` gives back no result of ``f``
+                        reached[id(node)] = [fn for _s, fn, _ctor in sure]
                     for where, fn, ctor in sure or calls.dispatched(call.func, scope):
                         params = [a.arg for a in (*fn.args.posonlyargs, *fn.args.args)]  # type: ignore[attr-defined]
                         if calls.receiver(call.func, fn, ctor, scope):
@@ -746,184 +676,395 @@ def _provenance(trees: dict[str, ast.Module]) -> Provenance:
                         handed = [(p, arg) for p, arg in zip(params, _positional(call)) if arg is not None]
                         handed += [(k.arg, k.value) for k in call.keywords if k.arg]
                         for p, arg in handed:
-                            if _carries(arg, held):
-                                holders.add((*_where(where, fn), p))
-                                via.setdefault((*_where(where, fn), p), f"FI's setting is handed on to it by the call at {at}" if sure
-                                               else f"FI's setting is handed by the call at {at} to a function the code keeps in a table or "
-                                                    "passes on, and it is one of those")
-                                offered.setdefault((*_where(where, fn), p), []).append(adds(arg))
-        given = frozenset((*k, key) for k, sets in offered.items() for key in set.intersection(*sets))
-        if (len(holders), given) == before:
-            return Provenance(frozenset(holders), given=given, via=frozenset((*k, v) for k, v in via.items()))
+                            if got := flow.cell(arg):
+                                key = (*_where(where, fn), p)
+                                offered[key] = _join(offered.get(key), got)  # type: ignore[assignment]
+                                so_far.via.setdefault(key, f"FI's setting is handed on to it by the call at {at}" if sure
+                                                      else f"FI's setting is handed by the call at {at} to a function the code keeps in a table or "
+                                                           "passes on, and it is one of those")
+        returned = {c: got for c, fns in reached.items() for fn in fns if (got := gives.get(id(fn)))}
+        if offered == so_far.holders and returned == so_far.returned:
+            return so_far
+        so_far = Provenance(offered, so_far.via, returned, writes)
     # not settled: no key counts as the code's own on a parameter
-    return Provenance(frozenset(holders), via=frozenset((*k, v) for k, v in via.items()))
+    return Provenance({p: replace(h, own=frozenset()) for p, h in so_far.holders.items()}, so_far.via,
+                      {c: replace(h, own=frozenset()) for c, h in so_far.returned.items()}, writes)
 
 
-def _copy_adds(value: ast.AST) -> set[str]:
-    """The names a copy of a dict is given where it is made (``dict(d, k=v)``, ``{**d, "k": v}``): ``{"k"}``."""
-    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "dict" and len(value.args) == 1:
-        return {k.arg for k in value.keywords if k.arg}
-    if isinstance(value, ast.Dict) and any(k is None for k in value.keys):
-        return {s for k in value.keys if (s := _const_str(k)) is not None}
-    return set()
+@dataclass(frozen=True)
+class Held:
+    """What a name or an expression holds at one place of the code: FI's cell or a copy of it, or with ``many`` a list of
+    them. ``own``: the keys the code gave it itself on every way there (``dict(cell, extra=1)``, ``clone["extra"] = 1``);
+    a read of one of those is answered by the code. ``mixed``: the code also gave it keys FI cannot name; ``backed``: it gave them
+    under the cell, as defaults (``{**DEFAULTS, **cell}``)."""
+
+    own: frozenset[str] = frozenset()
+    many: bool = False
+    mixed: bool = False
+    backed: bool = False
 
 
-def _own_keys(scope: ast.AST, script: str, provenance: Provenance | None) -> dict[str, set[str]]:
-    """``{name: the names the code gives it itself}`` in ``scope``: a name assigned a copy that adds them (``clone =
-    dict(cell, extra=1)``), and a parameter some call hands such a copy (``Provenance.given``). A read of one of them on
-    that name is answered by the code, not a setting the study lacks; on any other name (the cell itself) it is judged."""
-    out: dict[str, set[str]] = {}
-    if provenance is not None and isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        here = _where(script, scope)
-        for s, line, col, param, key in provenance.given:
-            if (s, line, col) == here:
-                out.setdefault(param, set()).add(key)
-    for n in _own_nodes(scope):
-        if isinstance(n, ast.Assign) and (keys := _copy_adds(n.value)):
-            for target in n.targets:
-                if isinstance(target, ast.Name):
-                    out.setdefault(target.id, set()).update(keys)
+def _join(a: Held | None, b: Held | None) -> Held | None:
+    """What a place holds that is reached with ``a`` and with ``b``: the cell when either is, with the keys both have."""
+    return Held(a.own & b.own, a.many and b.many, a.mixed or b.mixed, a.backed or b.backed) if a and b else a or b
+
+
+#: What each name holds at one place (a name that is not there holds something else); an ``int`` stands for a nested
+#: function that exists there. ``None`` in place of a whole one: the place is not reached.
+_Env = dict[Any, Held]
+
+
+def _merge(*envs: _Env | None) -> _Env | None:
+    """What the names hold where several ways meet."""
+    out: _Env | None = None
+    for env in envs:
+        if env is not None:
+            out = dict(env) if out is None else {k: _join(out.get(k), env.get(k)) for k in (*out, *env)}  # type: ignore[misc]
     return out
 
 
-def _seen_own_keys(tree: ast.Module, script: str, provenance: Provenance | None) -> dict[int, dict[str, set[str]]]:
-    """:func:`_own_keys` of each scope of ``tree`` (by ``id``), with those of the functions around it for the names it does
-    not bind itself: a closure or a lambda reads the copy of the function it is in (``clone = dict(cell, extra=1)``, then
-    ``def helper(): return clone["extra"]``). Scopes are seen as :func:`_scopes` sees them: a function at the top of the
-    module does not see the module's names, a lambda there does."""
-    parent: dict[int, ast.AST] = {}
-    for node in ast.walk(tree):
-        for child in ast.iter_child_nodes(node):
-            parent[id(child)] = node
-    out = {id(tree): _own_keys(tree, script, provenance)}
-    for node in ast.walk(tree):  # breadth first: an enclosing function before the ones inside it
-        if not isinstance(node, _FUNCTIONS):
-            continue
-        own = _own_keys(node, script, provenance)
-        up = parent.get(id(node))
-        while up is not None and not isinstance(up, _FUNCTIONS):
-            up = parent.get(id(up))
-        if up is None and isinstance(node, ast.Lambda):
-            up = tree
-        if up is not None:
-            mine = _locals(node)
-            for name, keys in out.get(id(up), {}).items():
-                if name not in mine:
-                    own.setdefault(name, set()).update(keys)
-        out[id(node)] = own
-    return out
+class _Flow:
+    """What every expression of one script holds of FI's cell (``held``, by the id of its node).
 
+    The code is walked the way it runs, with what each name holds at that place: an assignment, a loop, ``with`` or
+    ``except`` target, an import, a ``def`` and a ``del`` each bind a name anew, so a name holds the cell only where a
+    binding that can reach the place gives it the cell. Both branches of an ``if`` meet after it; a loop is walked until
+    nothing changes, with its ``break`` and ``continue``; an ``except`` is reached from every statement of its ``try``. A
+    nested function or a lambda sees what a name holds where it is defined and every later binding of it. ``scopes``: the
+    module and its functions and lambdas.
 
-def _cells_of(iterable: ast.AST, names: set[str], nodes: list[ast.AST] | None = None) -> bool:
-    """Whether a loop walks FI's cells: a setting itself, a list, tuple or set written out with the cell or a copy of it
-    in it (``(cell,)``, ``[dict(cell)]``, ``[*cells]``), a comprehension whose element is FI's record cell or the
-    comprehension's own variable over FI's cells (``[r["cell"] for r in rows]``, ``(dict(c) for c in cells)``), or a name
-    the scope assigns such a comprehension to (``cells = [r["cell"] for r in rows]``); also any of these sorted, listed,
-    reversed or sliced (``sorted(cells)``, ``cells[1:]``). An outer name that merely shares the element's name does not
-    count."""
-    while True:  # ``sorted(x, key=..)``, ``list(x)``, ``x[1:]`` walk the same items
-        if (isinstance(iterable, ast.Call) and len(iterable.args) == 1 and isinstance(iterable.func, ast.Name)
-                and iterable.func.id in ("sorted", "list", "tuple", "reversed", "set")):
-            iterable = iterable.args[0]
-        elif isinstance(iterable, ast.Subscript) and isinstance(iterable.slice, ast.Slice):
-            iterable = iterable.value
+    ``provenance``: where FI's cell enters each function (:func:`_provenance`). Without one, the name rule of the repair guard
+    (:func:`_setting_assigns`): a parameter, a loop variable or a name of the module that is called ``cell`` / ``setting`` /
+    ``settings`` holds a setting."""
+
+    def __init__(self, tree: ast.Module, script: str, provenance: Provenance | None) -> None:
+        self.held: dict[int, Held] = {}
+        self.scopes: list[ast.AST] = []
+        self._script, self._provenance, self._tree = script, provenance, tree
+        self._parent = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        self._sees: dict[int, _Env] = {}  # per nested function: what the names around it may hold when it runs
+        self._tries: list[list[_Env | None]] = []
+        self._loops: list[tuple[list[_Env], list[_Env]]] = []  # what its breaks and its continues leave with
+        todo: list[tuple[ast.AST, _Env]] = [(tree, dict.fromkeys(SETTING_NAMES, Held()) if provenance is None else {})]
+        while todo:
+            scope, env = todo.pop()
+            self.scopes.append(scope)
+            if isinstance(scope, ast.Lambda):
+                self._expr(scope.body, env)
+            else:
+                self._block(scope.body, env)  # type: ignore[attr-defined]
+            todo += [(n, self._at_start(n, scope)) for n in _own_nodes(scope) if isinstance(n, _FUNCTIONS)]
+
+    def cell(self, node: ast.AST | None) -> Held | None:
+        """What ``node`` holds when that is the cell or a copy of it (not a list of them)."""
+        got = self.held.get(id(node))
+        return got if got and not got.many else None
+
+    def _at_start(self, fn: ast.AST, outer: ast.AST) -> _Env:
+        """What the names of ``fn`` (defined in ``outer``) hold when it starts: the names around it that it does not bind
+        itself (a function at the top of the module does not see the module's, a lambda there does), and its parameters."""
+        mine = _locals(fn)
+        sees = self._sees.get(id(fn), {}) if isinstance(fn, ast.Lambda) or outer is not self._tree else {}
+        env: _Env = {n: v for n, v in sees.items() if n not in mine}
+        if isinstance(fn, ast.Lambda):
+            return env | _given_settings(fn, outer, self, self._parent)
+        args = _params(fn)
+        env |= _given_settings(fn, outer, self, self._parent)
+        for a in args:
+            if self._provenance is None and a in SETTING_NAMES:
+                env[a] = Held()
+            elif self._provenance is not None and (*_where(self._script, fn), a) in self._provenance.holders:
+                env[a] = self._provenance.holders[(*_where(self._script, fn), a)]
+        if fn.name in ENTRIES and args:  # type: ignore[attr-defined]
+            env[args[0]] = Held()
+        return env
+
+    # ---- bindings ----------------------------------------------------------------------------------------------------------
+
+    def _bind(self, name: str, value: Held | None, env: _Env) -> None:
+        if self._provenance is None and not value and name in SETTING_NAMES:
+            return  # the name rule: what is called a setting stays one (``settings = normalised(settings)``)
+        env.pop(name, None)
+        if value:
+            env[name] = value
+            for fn in [k for k in env if isinstance(k, int)]:
+                self._sees[fn][name] = _join(self._sees[fn].get(name), value)  # type: ignore[assignment]
+
+    def _store(self, target: ast.AST, value: Held | None, env: _Env, source: ast.AST | None = None) -> None:
+        """Bind ``target`` to something that holds ``value``, the expression ``source`` when there is one (``given, cell =
+        set(cell), {**DEFAULTS, **cell}`` is taken item by item; of any other tuple, FI does not say which item is the
+        cell)."""
+        if isinstance(target, ast.Name):
+            self._bind(target.id, value, env)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            items: list[Any] = getattr(source, "elts", [])
+            for i, t in enumerate(target.elts):
+                item = items[i] if len(items) == len(target.elts) else None
+                self._store(t, self.held.get(id(item)), env, item)
+        elif isinstance(target, ast.Starred):
+            self._store(target.value, None, env)
         else:
-            break
-    if _setting_like(iterable, names):
-        return True
-    if isinstance(iterable, (ast.List, ast.Tuple, ast.Set)):
-        return any(_cells_of(e.value, names, nodes) if isinstance(e, ast.Starred) else _carries(e, names)
-                   for e in iterable.elts)
-    if isinstance(iterable, ast.Name) and nodes:
-        return any((isinstance(n, ast.Assign) and any(_is_name(x, iterable.id) for x in n.targets)
-                    and _cells_of(n.value, names))
-                   or (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("append", "add")
-                       and _is_name(n.func.value, iterable.id) and len(n.args) == 1 and _carries(n.args[0], names))
-                   for n in nodes)
-    return isinstance(iterable, (ast.ListComp, ast.GeneratorExp, ast.SetComp)) and _setting_like(iterable.elt, {
-        g.target.id for g in iterable.generators if isinstance(g.target, ast.Name) and _setting_like(g.iter, names)})
+            self._expr(target, env)
+            if isinstance(target, ast.Subscript) and isinstance(target.ctx, ast.Store):  # ``clone["extra"] = 1``
+                self._give(target.value, [(target.slice, None)], env)
 
+    def _give(self, base: ast.AST, items: list[tuple[ast.AST | None, ast.AST | None]], env: _Env) -> None:
+        """Give the copy of the cell that the name ``base`` holds more ``items`` (:meth:`_with`)."""
+        if isinstance(base, ast.Name) and (held := env.get(base.id)) and not held.many:
+            self._bind(base.id, self._with(held, items), env)
 
-def _rebound(node: ast.AST, names: set[str], nodes: list[ast.AST]) -> set[str]:
-    """The names holding a setting that the loop or comprehension ``node`` binds again over something that is not FI's
-    cells (``c = entry["cell"]``, then ``[c["score"] for c in rows]``): inside it they hold that thing, not a setting."""
-    if isinstance(node, ast.For):
-        target = node.target
-        return ({target.id} if isinstance(target, ast.Name) and target.id in names
-                and not _cells_of(node.iter, names, nodes) else set())
-    if isinstance(node, _COMPREHENSIONS):
-        return {g.target.id for g in node.generators if isinstance(g.target, ast.Name)
-                and g.target.id in names and not _cells_of(g.iter, names, nodes)}
-    return set()
+    def _with(self, held: Held, items: Any) -> Held:
+        """``held`` with more ``items``, each ``(key, value)``, or ``(None, a mapping)`` whose items are all given to it."""
+        for key, value in items:
+            if key is None and isinstance(value, ast.Dict):
+                held = self._with(held, zip(value.keys, value.values))
+            elif key is None and (got := self.cell(value)):
+                held = Held(held.own | got.own, False, got.mixed, held.mixed or held.backed or got.backed)
+            elif (name := _const_str(key)) is not None:
+                held = replace(held, own=held.own | {name})
+            else:
+                held = replace(held, mixed=True)
+        return held
 
+    def _together(self, items: list[tuple[ast.AST | None, ast.AST | None]]) -> Held | None:
+        """What a dict made of ``items`` (:meth:`_with`) holds: a copy of the cell when one of them is the cell."""
+        return self._with(Held(), items) if any(k is None and self.cell(v) for k, v in items) else None
 
-def _scopes(tree: ast.Module, provenance: Provenance | None = None, script: str = "") -> list[tuple[ast.AST, set[str]]]:
-    """Each function and lambda with the names in it that hold a setting, and the module body with its own.
+    def _define(self, fn: ast.AST, env: _Env) -> None:
+        for x in (*getattr(fn, "decorator_list", []), *fn.args.defaults, *fn.args.kw_defaults):  # type: ignore[attr-defined]
+            self._expr(x, env)
+        self._sees[id(fn)] = _merge(self._sees.get(id(fn), {}), {k: v for k, v in env.items() if isinstance(k, str)}) or {}
+        env[id(fn)] = Held()
 
-    With no ``provenance`` (the name rule, kept for the repair guard only: :func:`_setting_assigns`), a parameter named
-    ``cell`` / ``setting`` / ``settings`` holds a setting, and so do those names in the module body. With one, a function's
-    holders are the parameters FI's cell is traced to, whatever their names, and the module body holds the cell only
-    through FI's record (``x["cell"]``, a loop over it); no name decides it. The first parameter of an entry point holds
-    the cell either way.
+    # ---- statements --------------------------------------------------------------------------------------------------------
 
-    A function or lambda defined inside another function sees the names of the enclosing one that it does not bind
-    itself, so a setting read in a closure or a callback (``lambda: cell["sigma"]``, ``solve_ivp(lambda t, y:
-    -cell["k"] * y, ...)``, ``def model(x): return x * c["a"]``) is a read of the function it is in; so is one in a
-    lambda of the module body. A function defined at the top of the module does not see the module's names (as
-    before). A lambda's own parameter holds a setting only when the lambda is handed one (:func:`_given_settings`). With
-    a provenance, a name an enclosing loop or comprehension binds again over something that is not FI's cells
-    (:func:`_rebound`) is not seen inside it (``sorted(c["a"], key=lambda k: c["a"][k]) for c in rows``)."""
-    parent: dict[int, ast.AST] = {}
-    for node in ast.walk(tree):
-        for child in ast.iter_child_nodes(node):
-            parent[id(child)] = node
+    def _block(self, body: list[ast.stmt], env: _Env | None) -> _Env | None:
+        for stmt in body:
+            for seen in self._tries:
+                seen.append(env)
+            if env is None:
+                return None
+            env = self._stmt(stmt, dict(env))
+        for seen in self._tries:
+            seen.append(env)
+        return env
 
-    def enclosing(node: ast.AST) -> ast.AST | None:
-        up = parent.get(id(node))
-        while up is not None and not isinstance(up, _FUNCTIONS):
-            up = parent.get(id(up))
-        if up is None and isinstance(node, ast.Lambda):
-            return tree
-        return up
+    def _stmt(self, s: ast.stmt, env: _Env) -> _Env | None:
+        """Walk one statement: what the names hold after it, or ``None`` when nothing follows it."""
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self._define(s, env)
+            self._bind(s.name, None, env)
+        elif isinstance(s, ast.ClassDef):
+            for x in (*s.decorator_list, *s.bases, *s.keywords):
+                self._expr(x, env)
+            inside = self._block(s.body, env) or {}
+            env.update({k: v for k, v in inside.items() if isinstance(k, int)})
+            self._bind(s.name, None, env)
+        elif isinstance(s, (ast.Assign, ast.AnnAssign)):
+            if s.value is not None:
+                value = self._expr(s.value, env)
+                for target in s.targets if isinstance(s, ast.Assign) else [s.target]:
+                    self._store(target, value, env, s.value)
+        elif isinstance(s, ast.AugAssign):
+            value = self._expr(s.value, env)
+            if isinstance(s.op, ast.BitOr):  # ``clone |= {"extra": 1}``
+                self._give(s.target, [(None, s.value)], env)
+            elif isinstance(s.target, ast.Name):  # ``rows += [dict(cell)]``
+                self._bind(s.target.id, _join(env.get(s.target.id), value), env)
+            else:
+                self._expr(s.target, env)
+        elif isinstance(s, ast.If):
+            self._expr(s.test, env)
+            return _merge(self._block(s.body, env), self._block(s.orelse, env))
+        elif isinstance(s, (ast.For, ast.AsyncFor, ast.While)):
+            return self._loop(s, env)
+        elif isinstance(s, (ast.With, ast.AsyncWith)):
+            for item in s.items:
+                self._expr(item.context_expr, env)
+                if item.optional_vars is not None:
+                    self._store(item.optional_vars, None, env)
+            if any("suppress" in _text(item.context_expr) for item in s.items):
+                return self._tried(s.body, env)[1]
+            return self._block(s.body, env)
+        elif isinstance(s, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+            return self._try(s, env)  # type: ignore[arg-type]
+        elif isinstance(s, ast.Match):
+            self._expr(s.subject, env)
+            ends: list[_Env | None] = [env]
+            for case in s.cases:
+                e = dict(env)
+                for n in ast.walk(case.pattern):
+                    name = n.rest if isinstance(n, ast.MatchMapping) else getattr(n, "name", None)
+                    if name:
+                        self._bind(name, None, e)
+                self._expr(case.guard, e)
+                ends.append(self._block(case.body, e))
+            return _merge(*ends)
+        elif isinstance(s, (ast.Import, ast.ImportFrom)):
+            for a in s.names:
+                self._bind(a.asname or a.name.split(".")[0], None, env)
+        elif isinstance(s, ast.Delete):
+            for target in s.targets:
+                self._store(target, None, env)
+        elif isinstance(s, (ast.Break, ast.Continue)):
+            if self._loops:
+                self._loops[-1][isinstance(s, ast.Continue)].append(env)
+            return None
+        else:
+            for child in ast.iter_child_nodes(s):
+                self._expr(child, env)
+            if isinstance(s, (ast.Return, ast.Raise)):
+                return None
+        return env
 
-    def rebound_around(node: ast.AST, outer: ast.AST) -> set[str]:
-        """The names the loops and comprehensions of ``outer`` around ``node`` bind again over other rows."""
-        names = held.get(id(outer), set())
-        nodes = sorted(_own_nodes(outer), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
-        gone: set[str] = set()
-        child, up = node, parent.get(id(node))
-        while up is not None and up is not outer:
-            if not (isinstance(up, ast.For) and child in (up.iter, up.target)):
-                gone |= _rebound(up, names, nodes)
-            child, up = up, parent.get(id(up))
-        return gone
+    def _loop(self, s: Any, env: _Env) -> _Env | None:
+        while True:
+            self._loops.append(([], []))
+            e = dict(env)
+            walked = self._expr(s.test if isinstance(s, ast.While) else s.iter, e)
+            over = dict(e)
+            if not isinstance(s, ast.While):
+                self._walk(s.target, walked, e)
+            end = self._block(s.body, e)
+            breaks, continues = self._loops.pop()
+            again = _merge(env, end, *continues)
+            if again == env:
+                return _merge(self._block(s.orelse, over), *breaks)
+            env = again  # type: ignore[assignment]
 
-    by_name = provenance is None
-    copies = provenance is not None  # without a provenance: the name rule's growth, exactly as it was
-    top = set(SETTING_NAMES) if by_name else set()
-    held: dict[int, set[str]] = {id(tree): _grown(tree, top, copies)}
-    out: list[tuple[ast.AST, set[str]]] = []
-    for node in ast.walk(tree):  # breadth first: an enclosing function before the ones inside it
-        if not isinstance(node, _FUNCTIONS):
-            continue
-        args = _params(node)
-        outer = enclosing(node)
+    def _walk(self, target: ast.AST, walked: Held | None, env: _Env) -> None:
+        """Bind a loop's ``target`` to one item of what it walks."""
+        by_name = self._provenance is None and isinstance(target, ast.Name) and target.id in SETTING_NAMES
+        self._store(target, Held() if by_name else replace(walked, many=False) if walked and walked.many else None, env)
+
+    def _tried(self, body: list[ast.stmt], env: _Env) -> tuple[_Env | None, _Env | None]:
+        """What the names hold after ``body``, and what they may hold where an error in it is taken."""
+        self._tries.append([env])
+        end = self._block(body, env)
+        return end, _merge(*self._tries.pop())
+
+    def _try(self, s: ast.Try, env: _Env) -> _Env | None:
+        end, seen = self._tried(s.body, env)
+        ends = [self._block(s.orelse, end)]
+        for h in s.handlers:
+            e = dict(seen or {})
+            self._expr(h.type, e)
+            if h.name:
+                self._bind(h.name, None, e)
+            ends.append(self._block(h.body, e))
+        after = _merge(*ends)
+        if s.finalbody:  # also reached by an error nothing takes, and by a return
+            before = _merge(seen, *ends) or {}
+            left = self._block(s.finalbody, before)
+            if after is None or left is None:
+                return None
+            # walked once (twice would double with each one inside another): a name it uses is as it left it
+            used = {n.id for x in s.finalbody for n in ast.walk(x) if isinstance(n, ast.Name)}
+            used |= {k for k in (*before, *left) if before.get(k) != left.get(k)}
+            after = {k: v for k, v in after.items() if k not in used} | {k: v for k, v in left.items() if k in used}
+        return after
+
+    # ---- expressions -------------------------------------------------------------------------------------------------------
+
+    def _expr(self, node: ast.AST | None, env: _Env) -> Held | None:
+        if node is None:
+            return None
+        value = self._value(node, env)
+        if value:
+            self.held[id(node)] = _join(self.held.get(id(node)), value)  # type: ignore[assignment]
+        return value
+
+    def _value(self, node: ast.AST, env: _Env) -> Held | None:
+        if isinstance(node, ast.Name):
+            return env.get(node.id)
         if isinstance(node, ast.Lambda):
-            names = _given_settings(node, outer, held.get(id(outer), set()), parent) if outer is not None else set()
-        else:
-            names = {a for a in args if a in SETTING_NAMES} if by_name else set()
-            if provenance is not None:
-                names |= {a for a in args if (*_where(script, node), a) in provenance.holders}
-            if node.name in ENTRIES and args:
-                names.add(args[0])
-        if outer is not None:
-            mine = _locals(node)
-            gone = rebound_around(node, outer) if provenance is not None else set()
-            names |= {n for n in held.get(id(outer), set()) if n not in mine and n not in gone}
-        held[id(node)] = _grown(node, names, copies)
-        out.append((node, names))
-    out.append((tree, set(top)))
-    return out
+            self._define(node, env)
+            return None
+        if isinstance(node, ast.NamedExpr):
+            value = self._expr(node.value, env)
+            self._store(node.target, value, env)
+            return value
+        if isinstance(node, _COMPREHENSIONS):  # its variables are its own
+            e = {k: v for k, v in env.items() if isinstance(k, str)}
+            for g in node.generators:
+                self._walk(g.target, self._expr(g.iter, e), e)
+                for test in g.ifs:
+                    self._expr(test, e)
+            if not isinstance(node, ast.DictComp):
+                self._expr(node.elt, e)
+                return self._list_of([node.elt])
+            self._expr(node.key, e)
+            self._expr(node.value, e)
+            walked, key = node.generators[0], getattr(node.key, "id", "")
+            items, item = walked.iter.func if isinstance(walked.iter, ast.Call) else None, _unwrap(node.value)
+            if (isinstance(items, ast.Attribute) and items.attr == "items" and isinstance(walked.target, ast.Tuple)
+                    and _is_name(walked.target.elts[0], key)):  # ``{k: float(v) for k, v in cell.items()}``: a copy of the cell
+                return self.cell(items.value)
+            if isinstance(item, ast.Subscript) and _is_name(item.slice, key):  # ``{k: cell[k] for k in NAMES}``: a part of it
+                return self.cell(item.value)
+            return None
+        if isinstance(node, (ast.IfExp, ast.BoolOp)):  # ``dict(given) if given else cell``, ``given or cell``
+            if isinstance(node, ast.IfExp):
+                self._expr(node.test, env)
+                out, ends, ways = None, [], [node.body, node.orelse]
+            else:
+                out, ends, ways = self._expr(node.values[0], env), [dict(env)], node.values[1:]
+            for x in ways:  # a side that may not run: what it binds (``:=``) is bound on that way only
+                e = dict(env if isinstance(node, ast.IfExp) else ends[-1])
+                out = _join(out, self._expr(x, e))
+                ends.append(e)
+            after = _merge(*ends) or {}
+            env.clear()
+            env.update(after)
+            return out
+        for child in ast.iter_child_nodes(node):
+            self._expr(child, env)
+        if _is_record_get(node):
+            return Held()
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return self._list_of(node.elts)
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
+            return self._cells(node.value)
+        if isinstance(node, ast.Dict):  # ``{**cell, "k": v}``
+            return self._together([*zip(node.keys, node.values)])
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):  # ``DEFAULTS | cell``
+            return self._together([(None, node.left), (None, node.right)])
+        if self._provenance is not None and id(node) in self._provenance.returned:
+            return self._provenance.returned[id(node)]
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            base = node.func.value
+            if node.func.attr in ("copy", "deepcopy"):  # ``cell.copy()``, ``copy.deepcopy(cell)``
+                return self.held.get(id(node.args[0] if node.args else base))
+            if node.func.attr == "update":  # ``clone.update(extra=1)``
+                self._give(base, [*((None, a) for a in node.args), *_keywords(node)], env)
+            if node.func.attr in ("append", "add") and isinstance(base, ast.Name) and (added := self._list_of(node.args)):
+                self._bind(base.id, _join(env.get(base.id), added), env)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id == "dict":  # ``dict(cell, k=v)``, ``dict(DEFAULTS, **cell)``
+                return self._together([*((None, a) for a in node.args), *_keywords(node)])
+            if node.func.id in ("sorted", "list", "tuple", "reversed", "set") and len(node.args) == 1:
+                return self._cells(node.args[0])
+            if node.func.id in ("copy", "deepcopy") and node.args:
+                return self.held.get(id(node.args[0]))
+        return None
+
+    def _cells(self, node: ast.AST) -> Held | None:
+        """What ``node`` holds when that is a list of cells."""
+        got = self.held.get(id(node))
+        return got if got and got.many else None
+
+    def _list_of(self, items: list[Any]) -> Held | None:
+        """What a list with these ``items`` holds."""
+        out: Held | None = None
+        for x in items:
+            got = self._cells(x.value) if isinstance(x, ast.Starred) else self.cell(x)
+            out = _join(out, replace(got, many=True) if got else None)
+        return out
+
+
+def _keywords(call: ast.Call) -> list[tuple[ast.AST | None, ast.AST | None]]:
+    """A call's keyword arguments as the items of a dict, ``(None, x)`` for ``**x``."""
+    return [(ast.Constant(k.arg) if k.arg else None, k.value) for k in call.keywords]
 
 
 def _own_nodes(scope: ast.AST) -> list[ast.AST]:
@@ -940,7 +1081,6 @@ def _own_nodes(scope: ast.AST) -> list[ast.AST]:
 
 
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
-_LOOKS = frozenset({"values", "keys", "items", "get", "copy"})
 
 
 def _assignments_of(name: str, nodes: list[ast.AST]) -> list[ast.AST] | None:
@@ -1018,80 +1158,6 @@ def _binding_index(scope: ast.AST) -> dict[str, list[ast.AST]]:
     return out
 
 
-def _fresh_dict(value: ast.AST, nodes: list[ast.AST]) -> bool:
-    """Whether ``value`` is positively a new summary dict: a dict literal with no ``**`` entry, or a name assigned exactly once
-    in this scope from one and never changed with ``.update`` / ``|=``."""
-    if isinstance(value, ast.Dict):
-        return all(k is not None for k in value.keys)
-    if not isinstance(value, ast.Name):
-        return False
-    got = _assignments_of(value.id, nodes)
-    if got is None or len(got) != 1 or not (isinstance(got[0], ast.Dict) and all(k is not None for k in got[0].keys)):
-        return False
-    name = value.id
-    for n in nodes:
-        if isinstance(n, ast.Call):
-            if isinstance(n.func, ast.Attribute) and _is_name(n.func.value, name) and n.func.attr not in _LOOKS:
-                return False
-            handed = [*n.args, *(k.value for k in n.keywords)]
-            appended = isinstance(n.func, ast.Attribute) and n.func.attr == "append"
-            if any(isinstance(a, ast.Starred) and _is_name(a.value, name) for a in n.args):
-                return False
-            if not appended and any(_is_name(a, name) for a in handed):
-                return False  # handed to a call that may change it
-        elif isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
-            targets = n.targets if isinstance(n, (ast.Assign, ast.Delete)) else [n.target]
-            if any(isinstance(sub, ast.Subscript) and _is_name(sub.value, name) for t in targets for sub in ast.walk(t)):
-                return False  # ``name[k] = v``, ``name[k] += v``, ``del name[k]``: its contents change
-    return True
-
-
-def _fresh_summaries(iterable: ast.AST, nodes: list[ast.AST], depth: int = 0) -> bool:
-    """Whether ``iterable`` is a local list of the script's own summaries, which a loop variable called ``cell`` then walks
-    without holding a setting. A strict allow-list: it must be positively known, and anything else is read as settings.
-    Recognised: a name assigned once as an empty ``[]`` / ``{}`` and filled only by ``.append(x)`` / ``name[k] = x`` with at
-    least one fill, every ``x`` a fresh summary dict (:func:`_fresh_dict`); or a name assigned once from a list comprehension
-    that keeps (does not change) the items of such a list (``[c for c in cells if ...]``). A parameter, FI's record, a call, a
-    subscript, an ``extend``, a ``dict(...)`` or a value of unknown origin among the fills is not recognised."""
-    while True:  # ``sorted(x)``, ``list(x)``, ``x.values()`` walk the same items
-        if (isinstance(iterable, ast.Call) and len(iterable.args) == 1 and not iterable.keywords
-                and isinstance(iterable.func, ast.Name) and iterable.func.id in ("sorted", "list", "tuple", "reversed")):
-            iterable = iterable.args[0]
-        elif (isinstance(iterable, ast.Call) and not iterable.args and not iterable.keywords
-              and isinstance(iterable.func, ast.Attribute) and iterable.func.attr == "values"):
-            iterable = iterable.func.value
-        else:
-            break
-    if not isinstance(iterable, ast.Name) or depth > 4:
-        return False
-    name = iterable.id
-    assigned = _assignments_of(name, nodes)
-    if assigned is None or len(assigned) != 1:
-        return False
-    fills: list[ast.AST] = []
-    for node in nodes:
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _is_name(node.func.value, name):
-            if node.func.attr in _LOOKS:
-                continue
-            if node.func.attr != "append" or len(node.args) != 1 or node.keywords:
-                return False
-            fills.append(node.args[0])
-        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Subscript) and _is_name(t.value, name) for t in node.targets):
-            fills.append(node.value)
-        elif isinstance(node, (ast.AugAssign, ast.Delete)) and any(
-                isinstance(n, ast.Name) and n.id == name for n in ast.walk(node)):
-            return False
-    value = assigned[0]
-    if isinstance(value, ast.ListComp):
-        if fills or len(value.generators) != 1:
-            return False
-        g = value.generators[0]
-        return (isinstance(g.target, ast.Name) and _is_name(value.elt, g.target.id)
-                and _fresh_summaries(g.iter, nodes, depth + 1))
-    empty = (isinstance(value, ast.List) and not value.elts) or (isinstance(value, ast.Dict) and not value.keys)
-    return empty and bool(fills) and all(_fresh_dict(f, nodes) for f in fills)
-
-
 def _is_name(node: ast.AST, name: str) -> bool:
     return isinstance(node, ast.Name) and node.id == name
 
@@ -1147,10 +1213,9 @@ def _origin(scope: ast.AST, base: ast.AST | None, script: str, provenance: Prove
         args = _params(scope)
         if getattr(scope, "name", "") in ENTRIES and args and base.id == args[0]:
             return f"`{base.id}` is the setting FI hands `{scope.name}`, as the first argument of every trial"
-        here = _where(script, scope)
-        for s, line, col, param, how in provenance.via:
-            if (s, line, col, param) == (*here, base.id):
-                return f"`{base.id}` of `{label}`: {how}"
+        how = provenance.via.get((*_where(script, scope), base.id))
+        if how:
+            return f"`{base.id}` of `{label}`: {how}"
     return f"`{base.id}` in `{label}` is FI's setting or a copy of it (assigned from it, or a closure over it)"
 
 
@@ -1158,34 +1223,22 @@ def _reads_of(tree: ast.Module, script: str, provenance: Provenance) -> list[tup
     """:func:`reads` of a parsed script, each read with the ids of the nodes it is made of."""
     found: dict[int, tuple[ast.AST, str, ast.AST | None]] = {}
     origins: dict[int, str] = {}
+    mixed: set[int] = set()
+    backed: set[int] = set()
     tested, caught = _guards(tree)
-    own_by = _seen_own_keys(tree, script, provenance)
-    for scope, names in _scopes(tree, provenance, script):
-        nodes = sorted(_own_nodes(scope), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)))
-        # A name assigned from a setting holds one too (``c = entry["cell"]``), and the variable of a loop over cells.
-        names = _grown(scope, names)
-        # A name that holds a setting and is bound again by a loop or comprehension over something that is not FI's
-        # cells holds that thing inside it (:func:`_rebound`).
-        shadow: dict[int, set[str]] = {}
-        for node in nodes:
-            gone = _rebound(node, names, nodes)
-            if gone:
-                inner = ([n for stmt in (*node.body, *node.orelse) for n in ast.walk(stmt)] if isinstance(node, ast.For)
-                         else list(ast.walk(node)))
-                for n in inner:
-                    shadow[id(n)] = shadow.get(id(n), names) - gone
-        # A name the function has, for certain, given something else than the cell no longer holds it (:func:`_given_other`).
-        other = _given_other(scope, names)
-        own = own_by.get(id(scope), {})  # also what the functions around it give a name it reads (a closure)
-        for node in nodes:
-            hit = _read_of(node, shadow.get(id(node), names) - other.get(id(node), set()))
-            base = node.value if isinstance(node, ast.Subscript) else getattr(getattr(node, "func", None), "value", None)
-            if hit is not None and isinstance(base, ast.Name) and hit[0] in own.get(base.id, set()):
-                continue  # a name the code gives this copy itself (``clone = dict(cell, extra=1)``, ``clone["extra"]``)
+    flow = _Flow(tree, script, provenance)
+    for scope in flow.scopes:
+        for node in _own_nodes(scope):
+            hit = _read_of(node, flow)
             if hit is not None and hit[0] not in RECORD_FIELDS:
+                base = node.value if isinstance(node, ast.Subscript) else node.func.value  # type: ignore[attr-defined]
                 found[id(node)] = (node, hit[0], hit[1])
                 origins[id(node)] = _origin(scope, base, script, provenance)
-    # A chain of fallbacks is one read: the default of one is another read, and ``a or b`` joins both.
+                held = flow.cell(base) or Held()
+                mixed |= {id(node)} if held.mixed else set()
+                backed |= {id(node)} if held.backed else set()
+    # A chain of fallbacks is one read: the default of one is another read, and ``a or b`` joins both, as does ``x["a"] if
+    # "a" in x else x["b"]``, where the side that runs when the name is there reads it.
     parent: dict[int, int] = {i: i for i in found}
 
     def root(i: int) -> int:
@@ -1198,10 +1251,15 @@ def _reads_of(tree: ast.Module, script: str, provenance: Provenance) -> list[tup
         if default is not None and id(default) in found:
             parent[root(i)] = root(id(default))
     for node in ast.walk(tree):
+        ids: list[int] = []
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             ids = [id(v) for v in node.values if id(v) in found]
-            for other in ids[1:]:
-                parent[root(other)] = root(ids[0])
+        elif isinstance(node, ast.IfExp) and isinstance(node.test, ast.Compare) and isinstance(node.test.ops[0], (ast.In, ast.NotIn)):
+            there, other_ = (node.body, node.orelse) if isinstance(node.test.ops[0], ast.In) else (node.orelse, node.body)
+            ids = [i for i in map(id, map(_unwrap, (there, other_))) if i in found]
+            ids = ids if len(ids) == 2 and found[ids[0]][1] == _const_str(node.test.left) else []
+        for other in ids[1:]:
+            parent[root(other)] = root(ids[0])
     groups: dict[int, list[int]] = {}
     for i in found:
         groups.setdefault(root(i), []).append(i)
@@ -1211,11 +1269,14 @@ def _reads_of(tree: ast.Module, script: str, provenance: Provenance) -> list[tup
         keys = tuple(dict.fromkeys(found[i][1] for i in members))
         last_default = next((found[i][2] for i in reversed(members) if found[i][2] is not None
                              and id(found[i][2]) not in found), None)
+        quiet = bool(set(keys) & tested or backed.intersection(members)) or not all(
+            isinstance(found[i][0], ast.Subscript) and i not in caught for i in members)
+        if mixed.intersection(members) and (not quiet or set(keys) & provenance.writes):
+            continue  # the name may be one of the keys the code added
         first = found[members[0]][0]
         out.append((Read(script=script, line=int(getattr(first, "lineno", 0)), keys=keys, default=_text(last_default),
-                         fallback=last_default is not None, origin=origins.get(members[0], ""),
-                         quiet=bool(set(keys) & tested) or not all(
-                             isinstance(found[i][0], ast.Subscript) and i not in caught for i in members)),
+                         fallback=last_default is not None or bool(backed.intersection(members)), origin=origins.get(members[0], ""),
+                         quiet=quiet),
                     frozenset(members)))
     return sorted(out, key=lambda r: (r[0].line, r[0].keys))
 
@@ -1616,20 +1677,17 @@ def _setting_assigns(source: str) -> dict[tuple[str, str], tuple[tuple[str, ...]
     out: dict[tuple[str, str], tuple[tuple[str, ...], str, int]] = {}
     # The name rule, never a provenance: the repair guard (:func:`rejects`) is handed one file, whose helpers no call in it
     # may reach, and must judge it the same whatever else was checked before.
-    for scope, names in _scopes(tree):
-        names = set(names)
+    flow = _Flow(tree, "", None)
+    for scope in flow.scopes:
         label = getattr(scope, "name", "<module>")
         for node in sorted(_own_nodes(scope), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0))):
-            if isinstance(node, ast.Assign) and _setting_like(node.value, names):
-                names.update(t.id for t in node.targets if isinstance(t, ast.Name))
-                continue
             if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
                 continue
             keys: list[str] = []
             cur: ast.AST | None = _unwrap(node.value)
             default = ""
             while cur is not None:
-                hit = _read_of(cur, names)
+                hit = _read_of(cur, flow)
                 if hit is None:
                     default = _text(cur) if keys else ""
                     break

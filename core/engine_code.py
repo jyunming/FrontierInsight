@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 
 from .engine_base import (  # noqa: F401
-    Any, AsyncProcessTree, Callable, Path, QuestState, _BODIES_REPLY_REMINDER, _CI_T_VALUES, _CI_WILSON,
+    Any, AsyncProcessTree, Callable, Path, ProviderUnusable, QuestState, _BODIES_REPLY_REMINDER, _CI_T_VALUES, _CI_WILSON,
     _CLUSTER_BODIES_REMINDER, _CLUSTER_REPLY_REMINDER, _FIGURE_SUFFIXES, _FILLED_AFTER_READ, _FIT_APPROVER,
     _FIT_SOURCE, _FI_PLAN_AUTHORS, _FLAT_APPROVER, _FLAT_SOURCE, _FRESH_SCRIPT, _ModelAnswerProblem,
     _PIP_FREEZE_TIMEOUT_S, _PY_FENCE_RE, _REDERIVE_BECAUSE, _SPLIT_REPLY_REMINDER,
@@ -32,7 +32,7 @@ from .engine_base import (  # noqa: F401
 
 from dataclasses import replace as _dc_replace
 
-from .agent_build import ORACLE_NODE, SECOND_VERSION_REPAIR, RepairForAgent, judged_rounds, oracle_rounds
+from .agent_build import FINDING_REPAIR, ORACLE_NODE, SECOND_VERSION_REPAIR, RepairForAgent, judged_rounds, oracle_rounds
 
 
 def _defined_functions(module: Path) -> dict[str, str]:
@@ -2560,10 +2560,14 @@ class CodeStageMixin:
             if record.get("read_version") == version and record.get("version") == version:
                 # Read already. What it found stands unless this call may repair it (and it can be read again after).
                 problems = [p for p in record.get("problems") or [] if isinstance(p, dict)]
-                if record.get("final") or not problems:
+                untested = len(_finding_repair.never_answered(record))
+                again = bool(untested) and not final and not _code_review.may_repair(record)
+                if (record.get("final") and not again) or not problems:
                     break
                 why = "this is the version that will run" if final else _code_review.may_repair(record)
                 if why:
+                    if untested:
+                        why += f" ({untested} finding(s) were never tested: the requests for them failed)"
                     record["final"] = True
                     record["repairs_stopped"] = why  # QUALITY.md says why the repairs ended
                     _code_review.save(self.quest_root, record)
@@ -2572,6 +2576,11 @@ class CodeStageMixin:
                     break
                 if not await self._repair_review_findings(state, record, protocol, review_node):
                     record = _code_review.load(self.quest_root)
+                    untested = len(_finding_repair.never_answered(record))
+                    if untested:  # not final: the next time the quest comes here they are asked about again
+                        self._log.warning("[code_review] %d finding(s) were not tested, because the requests for them failed; "
+                                          "they are asked about again when this step runs again", untested)
+                        break
                     record["final"] = True
                     _code_review.save(self.quest_root, record)
                     self._code_review_outcome(record)
@@ -2579,6 +2588,7 @@ class CodeStageMixin:
                 continue
             if record.get("version") == version and record.get("skipped") and not self._reader_changed(record, review_node):
                 break  # the reader is the model that wrote the code (or FI cannot tell): nothing to read again
+            await self._test_what_the_agent_was_given(record, version, protocol)
             after_run_repair = final and _numeric.repairs_made(state) > 0
             if not _code_review.may_read(record, final=final, after_run_repair=after_run_repair):
                 if final:
@@ -2618,7 +2628,9 @@ class CodeStageMixin:
         when it found problems that were recorded as open (the caller may repair them); ``False`` when it found none, when
         the reader is the model that wrote the code, or when it could not be had."""
         code = self.quest_root / "code"
-        previous = [p for p in old.get("problems") or [] if isinstance(p, dict)] if old.get("repaired") else []
+        given = any(i.get("given_on") for i in _code_findings.issues_of(old).values())
+        open_before = [p for p in old.get("problems") or [] if isinstance(p, dict)]
+        previous = open_before if old.get("repaired") or given else []
         record: dict[str, Any] = {"version": version, **_code_review.carried(old), "requirements": len(reqs)}
         record.setdefault("reviews_total", 0)
         record.setdefault("send_backs", 0)
@@ -2810,6 +2822,11 @@ class CodeStageMixin:
         record.pop("final", None)  # this reading's findings replace the carried ones, and may be repaired
         aside_before = {str(x.get("id")) for x in record.get("about_fi") or [] if isinstance(x, dict)}
         _code_review.note_reading(record, version, record["problems"], code)
+        issues, named = _code_findings.issues_of(record), {p.get("fid") for p in record["problems"]}
+        for p in open_before:  # one this reading does not name, and whose own test still fails on this code
+            if p.get("fid") not in named and _code_findings.still_fails(issues.get(str(p.get("fid"))) or {}, version):
+                record["problems"].append(p)
+                record["read_problems"].append(p)
         self._log_about_fi(record, aside_before)
         self._log.info("[code_review] %s; %s", _code_review.plain_lines(record), _code_review.metrics_line(record))
         if not record["problems"]:
@@ -2863,12 +2880,13 @@ class CodeStageMixin:
         # A round is counted in ``send_backs`` when it finishes (below), so a quest killed in the middle of one gets that round
         # again on resume. Starts are counted too, and bounded (``code_review.may_repair``): a round that keeps dying ends.
         record["round_starts"] = int(record.get("round_starts") or 0) + 1
+        for key in ("final", "not_tested"):  # open again while this pass is at work, so a stop in it leaves it open
+            record.pop(key, None)
         _code_review.save(self.quest_root, record)
         fixed_before = sum(1 for i in _code_findings.issues_of(record).values() if i.get("outcome") == _code_findings.FIXED)
 
         async def ask(prompt: str, who: str, kind: str) -> str:
-            node = (review_node + ".repair") if who == "other" else f"implement.finding_{'test' if kind == 'test' else 'repair'}"
-            return await self._chat(prompt, node=node)
+            return await self._chat(prompt, node=_finding_repair.request_node(review_node, who, kind))
 
         async def run_tests(paths: list[str], capture: bool = False) -> dict[str, Any]:
             out: dict[str, Any] = {}
@@ -2913,12 +2931,22 @@ class CodeStageMixin:
             small_missing=self._small_missing_now, small_lost=self._small_lost_now,
             gate=lambda: self._finding_gate(state),
             known_answers=lambda: self._finding_known_answers(protocol, notes),
-            design_response=lambda: self._finding_design_response(protocol, notes), notes=notes)
+            design_response=lambda: self._finding_design_response(protocol, notes), notes=notes,
+            hand_over=self._findings_to_agent if self._repairs_go_to == "agent" else None)
         await self._gate_baseline(state)
-        with self._hold_code_runs():  # each try is its own commit or side reference (finding_repair.keep_try)
-            changed = await _finding_repair.repair_issues(env)
+        try:
+            with self._hold_code_runs():  # each try is its own commit or side reference (finding_repair.keep_try)
+                changed = await _finding_repair.repair_issues(env)
+        except ProviderUnusable:  # the quest stops for the model's limit: no round that died, so its start is given back
+            if not env.changed:  # unless it repaired something first: that round did its work
+                record["round_starts"] = int(record["round_starts"]) - 1
+                _code_review.save(self.quest_root, record)
+            raise
         record["repaired"] = bool(changed)
-        record["send_backs"] = int(record.get("send_backs") or 0) + 1  # the round is finished
+        if not_tested := _finding_repair.never_answered(record):
+            record["not_tested"] = not_tested  # the pass is over and these got no answer (code_review.flagged_checks)
+        if changed or not not_tested:
+            record["send_backs"] = int(record.get("send_backs") or 0) + 1  # the round is finished
         # Progress is what FI's own test runs show: the faults a failing test showed that now pass it (code_review.note_reading).
         record["round_fixed"] = sum(1 for i in _code_findings.issues_of(record).values()
                                     if i.get("outcome") == _code_findings.FIXED) - fixed_before
@@ -2931,6 +2959,42 @@ class CodeStageMixin:
         if changed:
             self._log.info("[code_review] repaired %s; the changed version is read again", ", ".join(sorted(set(changed))))
         return bool(changed)
+
+    def _findings_to_agent(self, shown: list[dict[str, Any]]) -> None:
+        """The findings a failing test showed in the coding agent's code, all of one pass: given to the agent together as its
+        next round (their texts and tests come from the record, ``AgentBuildMixin._shown_findings``). With no round after
+        this judgement they stay not repaired and the study goes on, as with the chat writer's code once its repairs are
+        spent: each one's test is run again on the code that gave the results before the paper is written."""
+        if not getattr(self, "_no_agent_round_after", False):
+            for issue in shown:
+                issue["given_on"] = _code_review.version(self.quest_root / "code")
+            raise RepairForAgent(FINDING_REPAIR)
+        for issue in shown:
+            issue.update(outcome=_code_findings.GAVE_UP, reason="the coding agent had no round left to repair it in")
+
+    async def _test_what_the_agent_was_given(self, record: dict[str, Any], version: str, protocol: Any) -> None:
+        """Each finding given to the coding agent (:meth:`_findings_to_agent`), judged by its own test on the code the
+        agent's round left: repaired when the test passes, still shown when it fails (``fails_on``: the next reading not
+        naming it does not close it, ``code_findings.update_issues``). A test that only errors there, or gives no answer,
+        shows nothing: what the next reading names decides."""
+        for issue in _code_findings.issues_of(record).values():
+            if (issue.get("given_on") in (None, version) or issue.get("fails_on") == version
+                    or issue.get("outcome") not in (_code_findings.OPEN, _code_findings.REOPENED)):
+                continue
+            runs: list[Any] = []
+            while len(runs) < 2 and not any(r is not None and r.status == "pass" for r in runs):
+                runs.append(await self._rerun_finding_test(str(issue.get("test") or ""), stand_ins=True, protocol=protocol))
+            # as before the paper is written (:meth:`_shown_fault_check`): a pass in either run clears it, else a failing
+            # assertion in either stands, which an error in the other does not hide
+            run = next((r for status in ("pass", "fail", "error") for r in runs if r is not None and r.status == status), None)
+            if run is not None and run.status == "pass":
+                issue.update(outcome=_code_findings.FIXED, fixed_by="the coding agent", fixed_by_role="agent")
+            elif run is not None and run.status == "fail":
+                issue.update(fails_on=version, failure=run.detail or issue.get("failure"))
+            self._log.info("[code_review] %s was given to the coding agent: its test %s", issue.get("id"),
+                           {"pass": "passes now, so it is repaired", "fail": "still fails"}.get(
+                               getattr(run, "status", ""), "gives no answer on the changed code, so the next reading decides"))
+            _code_review.save(self.quest_root, record)
 
     async def _finding_snapshot(self, state: QuestState, protocol: Any, record: dict[str, Any]) -> dict[str, str]:
         """What must keep passing while a finding is repaired: the model's equation tests (core/equation_tests.py, from the
@@ -3016,6 +3080,7 @@ class CodeStageMixin:
                      and i.get("outcome") in (_code_findings.OPEN, _code_findings.REOPENED)]
         if not conflicts:
             return
+        outcomes = [i.get("outcome") for i in conflicts]
         for issue in conflicts:
             issue.update(outcome=_code_findings.PLAN_PROBLEM, demonstrated=None,
                          reason="the plan contradicts itself; this is not a fault of the code")
@@ -3057,10 +3122,16 @@ class CodeStageMixin:
                                  "plan.md is unchanged")
             return kept
 
-        await self._ask_plan_to_complete(
-            design, sha, lacks=lacks, request=request, keep=keep, file="code_plan_conflict_asked.json",
-            what="what makes its parts agree", short="a contradiction in the plan",
-            note="a contradiction found by the code reader, resolved by the plan's model")
+        try:
+            await self._ask_plan_to_complete(
+                design, sha, lacks=lacks, request=request, keep=keep, file="code_plan_conflict_asked.json",
+                what="what makes its parts agree", short="a contradiction in the plan",
+                note="a contradiction found by the code reader, resolved by the plan's model")
+        except ProviderUnusable:  # never asked, and the quest stops: open again, so the resumed quest asks
+            for issue, before in zip(conflicts, outcomes):
+                issue["outcome"] = before
+            _code_review.save(self.quest_root, record)
+            raise
         try:
             after = _plan.sha256(_plan.plan_path(self.quest_root).read_text(encoding="utf-8"))
         except OSError:

@@ -72,6 +72,8 @@ def _values(metric: Any) -> list[float]:
     raw = metric.get("values") if isinstance(metric, dict) else metric
     if not isinstance(raw, (list, tuple)):
         return []
+    if set(map(type, raw)) == {float} and math.isfinite(sum(raw)):
+        return list(raw)  # the usual case, asked for again and again in a long study: a sum is finite only when every value is
     return [float(v) for v in raw
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))]
 
