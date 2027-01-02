@@ -337,13 +337,20 @@ def second_version_text(root: Path, function: str) -> str:
     verdict = _second.read_dependence(root).get(function)
     verdict = verdict if isinstance(verdict, dict) else {}
     lead = "Two independently written versions of one calculation in the code gave different results on a test input"
+    entry = (_second.load(root).get("functions") or {}).get(function)
+    settled = "the run did not settle which is right"
+    if isinstance(entry, dict) and entry.get("found_wrong"):
+        settled = ("a model that read the calculation's description with both says the study's own version is the wrong one, "
+                   "which was not corrected")
     if verdict.get("status") == _second.FEEDS:
         known = {str(m.get("id")): _one(m.get("label")) or str(m.get("id")) for m in _plan_metrics(root) if m.get("id")}
         labels = [f'"{known[i]}"' for i in dict.fromkeys(str(x) for x in verdict.get("headline_moved") or []) if i in known]
         behind = _listed_labels(labels) if labels else "the reported results"
-        return (f"{lead}, and the run did not settle which is right; {behind} "
+        return (f"{lead}, and {settled}; {behind} "
                 f"{'depends' if len(labels) == 1 else 'depend'} on that calculation, so "
                 f"{'it is' if len(labels) == 1 else 'they are'} not independently confirmed")
+    if isinstance(entry, dict) and entry.get("found_wrong"):
+        return f"{lead}, and {settled}; the run did not show whether the reported results depend on it"
     return f"{lead}, and the run did not show whether the reported results depend on it"
 
 

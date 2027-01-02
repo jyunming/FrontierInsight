@@ -1343,16 +1343,20 @@ class ReviewStageMixin:
         *,
         temperature: float = 0.2,
         node: str | None = None,
+        tolerated: bool = False,
     ) -> str:
         """Lower-level chat hook for callers (e.g. the knowledge layer's
         source-router) that build their own messages array. Honors the
-        same Phase-O per-node model routing as ``_chat``."""
+        same Phase-O per-node model routing as ``_chat``. ``tolerated``: the
+        caller goes on without the answer (``_recorded_call``), so a usage
+        limit is raised as the failure it is and does not stop the study."""
         assert self._client is not None
         client, _reports = await self._client_for(node)
         response, _served = await self._recorded_call(
             node or "", messages,
             lambda: client.chat(messages, temperature=temperature, model=self._model_for_node(node),
                                 node=node or ""),
+            tolerated=tolerated,
         )
         self._log_chat_cost(node=node or "", messages=messages, response=response, model=_served.get("model") or None,
                             usage=_served.get("usage") if isinstance(_served.get("usage"), dict) else None)

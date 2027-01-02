@@ -10,6 +10,7 @@ paper.md plus a figures/ directory on disk.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -920,3 +921,45 @@ async def test_a_commission_without_a_method_runs_an_experiment(tmp_path: Path, 
     assert {"implement", "execute"} <= set(ran) and "wait_for_data" not in ran, ran
     assert art.raw_state["no_simulation_resolved"] is False and art.raw_state["survey_mode_resolved"] is False
 
+
+
+@pytest.mark.asyncio
+async def test_a_picture_still_being_made_never_outlives_the_run(smoke_config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The picture of the thing studied is started beside the analysis and is not ready: the study ends with its paper, and
+    nothing of the picture goes on. A run that is cancelled while it waits for the picture stops it too."""
+    from core import engine_analyze, setup_schematic
+
+    events: list[str] = []
+
+    async def never(root: Path, *, on: bool, **kw: object) -> None:
+        events.append("started")
+        try:
+            await asyncio.sleep(600)
+        finally:
+            await asyncio.sleep(0.05)
+            events.append("stopped")
+
+    async def fake_chat(self, messages, **kw):  # noqa: ANN001
+        return _fake_response_for(messages[-1]["content"])
+
+    monkeypatch.setattr("core.engine.LLMClient.chat", fake_chat)
+    monkeypatch.setattr(setup_schematic, "draw_quietly", never)
+    monkeypatch.setattr(engine_analyze, "PICTURE_WAIT_S", 0.2)
+    smoke_config.output.system_schematic = True
+    engine = Engine(smoke_config)
+    artifacts = await engine.run()
+    assert artifacts.paper_md is not None and artifacts.paper_md.exists()
+    assert events == ["started", "stopped"]
+    assert json.loads((engine.quest_root / ".fi" / setup_schematic.RECORD).read_text(encoding="utf-8"))["why"] == setup_schematic.LATE
+
+    events.clear()
+    monkeypatch.setattr(engine_analyze, "PICTURE_WAIT_S", 300.0)
+    second = Engine(smoke_config)
+    run = asyncio.create_task(second.run())
+    while not events:
+        await asyncio.sleep(0.05)
+        assert not run.done()
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert events == ["started", "stopped"] and second.__dict__.get("_picture_task") is None

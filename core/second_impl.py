@@ -15,7 +15,9 @@ and compares the answers:
   when the time given to those runs ends part way, the checks compared by then decide the same way and the rest are
   said not compared. Otherwise a judge reads the description and both versions and says ``main_wrong`` (the main
   version is repaired, and the repair is kept only if the function still passes its own tests), ``reference_wrong``
-  (the second version is rewritten once) or ``card_ambiguous``. At most :data:`MAX_ROUNDS` rounds; what is still open
+  (the second version is rewritten once), ``done_by_caller`` (the part of the description the first version leaves out
+  is done where the study's code calls it, at a line of that code the judge names: :func:`callers_text`; the
+  second version is rewritten once without that part) or ``card_ambiguous``. At most :data:`MAX_ROUNDS` rounds; what is still open
   is ``unresolved``. With a coding agent, a ``main_wrong`` goes to the agent, except when FI's own records refute it
   (:func:`held_by_example`: FI's equation test holds the first version to the plan's worked example and it meets it,
   the second version misses it, no known-answer check favours the second): then the second version is written once
@@ -90,6 +92,9 @@ NODE_WRITE, NODE_ADJUDICATE = "second_impl", "second_impl.adjudicate"
 AGREE, DISAGREE, UNCONFIRMED, UNRESOLVED, SKIPPED, WORKING = "agree", "disagree", "unconfirmed", "unresolved", "skipped", "working"
 FINAL = (AGREE, UNRESOLVED, UNCONFIRMED, SKIPPED)
 MAIN_WRONG, REFERENCE_WRONG, AMBIGUOUS = "main_wrong", "reference_wrong", "card_ambiguous"
+#: The part of the description version 1 leaves out is done where the study's code calls it (the judge names the line
+#: of the code it was shown): version 1 is not wrong, and version 2 is written again without that part.
+DONE_BY_CALLER = "done_by_caller"
 _RANDOM_PARAMS = {*_eqt.RNG_PARAMS, _eqt.SEED_PARAM}
 
 Message = dict[str, str]
@@ -1471,13 +1476,102 @@ def _parse_json(text: str) -> dict[str, Any] | None:
     return None
 
 
-def parse_verdict(reply: str) -> tuple[str, str]:
-    """``(verdict, reason)``; anything unreadable is ``card_ambiguous``."""
+def parse_verdict(reply: str, callers: str = "") -> tuple[str, str]:
+    """``(verdict, reason)``; anything unreadable is ``card_ambiguous``, and so is a ``done_by_caller`` that names
+    no line of ``callers``, the calling code the judge was shown (:func:`callers_text`, :func:`numbered`)."""
     obj = _parse_json(reply) or {}
     verdict = _text(obj.get("verdict"), 40).lower().replace("-", "_").replace(" ", "_")
-    if verdict not in (MAIN_WRONG, REFERENCE_WRONG, AMBIGUOUS):
+    if verdict == DONE_BY_CALLER and not _line_of(callers, obj.get("line")):
+        return AMBIGUOUS, _text("the judge says the study's code does a part of it where it calls the function, but "
+                                f"names no line of it: {_text(obj.get('reason'), 300)}", 400)
+    if verdict == DONE_BY_CALLER and NOT_SHOWN in callers:
+        return AMBIGUOUS, _text("the judge says the study's code does a part of it where it calls the function, but not every "
+                                f"place that uses it was shown: {_text(obj.get('reason'), 300)}", 400)
+    if verdict not in (MAIN_WRONG, REFERENCE_WRONG, AMBIGUOUS, DONE_BY_CALLER):
         return AMBIGUOUS, _text(obj.get("reason"), 300) or "the judge's reply could not be read"
     return verdict, _text(obj.get("reason"), 300)
+
+
+#: How much of the calling code the judge is shown: lines before and after each call (within the calling function), values
+#: from the top of its file, calls and characters in all.
+CALLER_BEFORE, CALLER_AFTER, CALLER_VALUES, CALLERS_MAX, CALLERS_CHARS = 8, 15, 12, 8, 8000
+
+
+NOT_SHOWN = "more place(s) that use it are not shown"
+
+
+def callers_text(quest_root: Path | str, name: str) -> str:
+    """The lines of the study's own code around each use of ``name``, outside the function itself: where a part of its
+    description that the function leaves out may be done. A use is the name or the name it was imported under, called or
+    passed on; each is shown with the lines around it inside the function that holds it and the values those take from the top of the file. Tests are left out. The places not
+    shown for room are counted. ``""`` when there is none."""
+    code = Path(quest_root) / "code"
+    shown: list[str] = []
+    used = left = 0
+    for path in sorted(code.rglob("*.py")):
+        rel = path.relative_to(code)
+        if path.name.startswith("test_") or any(p in ("tests", "__pycache__") or p.startswith(".") for p in rel.parts[:-1]):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+            tree = ast.parse(text)
+        except (OSError, SyntaxError, ValueError):
+            continue
+        names = {name} | {a.asname for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+                          for a in n.names if a.name == name and a.asname}
+        functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+        own = {i for f in functions if f.name == name for i in range(f.lineno, (f.end_lineno or f.lineno) + 1)}
+        uses = sorted({n.lineno for n in ast.walk(tree)
+                       if (isinstance(n, ast.Name) and n.id in names) or (isinstance(n, ast.Attribute) and n.attr == name)} - own)
+        lines = text.split("\n")
+        spans: list[list[int]] = []
+        for at in uses:
+            holds = [f for f in functions if f.lineno <= at <= (f.end_lineno or f.lineno)]
+            inner = max(holds, key=lambda f: f.lineno) if holds else None
+            first, last = (inner.lineno, inner.end_lineno or at) if inner else (1, len(lines))
+            a, b = max(first, at - CALLER_BEFORE), min(last, at + CALLER_AFTER)
+            if spans and a <= spans[-1][1] + 1:
+                spans[-1][1] = max(b, spans[-1][1])
+            else:
+                spans.append([a, b])
+        for a, b in spans:
+            # the values the shown lines take from the top of the file (a limit written as a name says nothing by itself)
+            read = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and a <= n.lineno <= b}
+            tops = [n for n in tree.body if isinstance(n, ast.Assign) and n.lineno == n.end_lineno and not a <= n.lineno <= b
+                    and any(isinstance(t, ast.Name) and t.id in read for t in n.targets) and len(lines[n.lineno - 1]) <= 200]
+            block = "\n".join([f"# {rel.as_posix()}, lines {a} to {b}", *(lines[n.lineno - 1] for n in tops[:CALLER_VALUES]),
+                               *lines[a - 1:b]])
+            if len(shown) >= CALLERS_MAX or used + len(block) > CALLERS_CHARS:
+                left += 1
+                continue
+            shown.append(block)
+            used += len(block)
+    if left:
+        shown.append(f"# ({left} {NOT_SHOWN})")
+    return "\n\n".join(shown)
+
+
+def _callers_sha(callers: str) -> str:
+    """The calling code the judge was shown, as one fingerprint; where it stands in its file does not count."""
+    text = "\n".join(ln for ln in callers.split("\n") if not ln.startswith("# "))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def numbered(callers: str) -> str:
+    """The calling code with a number before each line of code: what the judge names a line by (a line quoted in its JSON
+    reply broke the reply on the quotation marks in it)."""
+    return "\n".join(f"[{i}] {ln}" if ln.strip() and not ln.lstrip().startswith("#") else ln
+                     for i, ln in enumerate(callers.split("\n"), 1))
+
+
+def _line_of(callers: str, number: Any) -> str:
+    """The line of code the judge's ``number`` names in :func:`numbered`; ``""`` when there is none."""
+    text = _text(number, 20).strip("[] ")
+    lines = callers.split("\n")
+    if not text.isdigit() or not 1 <= int(text) <= len(lines):
+        return ""
+    line = lines[int(text) - 1].strip()
+    return "" if line.startswith("#") else line
 
 
 def cases_text(cases: list[dict[str, Any]]) -> str:
@@ -1501,6 +1595,13 @@ def limitation_unresolved(spec: _fs.Spec, cases: list[dict[str, Any]]) -> str:
         + f", version 1 returned {c.get('main')} and version 2 returned {c.get('other')}" for c in cases[:2])
     return (f"Two independently written versions of {label(spec)} gave different results"
             + (f" ({seen})" if seen else "") + "; the number depends on which is right.")
+
+
+def limitation_found_wrong(spec: _fs.Spec, reason: str, cases: list[dict[str, Any]]) -> str:
+    """The sentence for a function one model's reading found wrong and nobody was left to repair."""
+    return (limitation_unresolved(spec, cases) + " A model that read the description with both versions says the study's own "
+            "version is the wrong one" + (f": {reason.rstrip('.')}." if reason else ".")
+            + " It was not corrected, and no test of FI's shows it.")
 
 
 def limitation_unconfirmed(spec: _fs.Spec, why: str) -> str:
@@ -1661,11 +1762,15 @@ class SecondImpl:
                  cap: int = MAX_KEY, log: Any = None,
                  verify_package: Callable[[], Awaitable[str]] | None = None,
                  captured: dict[str, list[dict[str, Any]]] | None = None, repair_by_writer: bool = False,
+                 writer_can_repair: Callable[[str], bool] | None = None,
                  more_time_s: float = 0.0, time_budget_s: float | None = None) -> None:
         self.root, self.package, self.specs, self.protocol = Path(quest_root), package, list(specs), protocol
         #: The code's own writer (a coding agent) repairs a function the judge finds wrong: ``repair_main`` hands the
         #: finding over and does not return (it raises), FI writes nothing and sends no request of its own for it.
         self.repair_by_writer = bool(repair_by_writer)
+        #: ``writer_can_repair(function)``: the writer still has a round in which to repair it. Without one the finding is
+        #: written down, not handed over.
+        self.writer_can_repair: Callable[[str], bool] = writer_can_repair or (lambda _name: True)
         # The time the study's comparisons may add, together, to compare the inputs a stopped comparison did not reach.
         self.more_time_s = max(0.0, float(more_time_s or 0.0))
         #: The time the whole pass may use when the study has a deadline (a quarter of what the study has left when the pass
@@ -1731,7 +1836,8 @@ class SecondImpl:
         # A function kept because the first version meets the source's known value (:meth:`_known_value`), or the plan's
         # worked example that FI's equation test holds it to while the second version misses it (:func:`held_by_example`),
         # says which.
-        for flag in ("known_value", "worked_example"):
+        # One the judge found wrong with no round of its writer left to repair it says that (``found_wrong``).
+        for flag in ("known_value", "worked_example", "found_wrong"):
             entry.pop(flag, None)
         if limitation and status == UNRESOLVED:
             entry[kept_by] = True
@@ -2140,7 +2246,7 @@ class SecondImpl:
                 if outcome:
                     limitation = outcome[2] if len(outcome) > 2 else ""
                     self._finish(spec, entry, outcome[0], outcome[1], entry.get("disagreements"), limitation=limitation,
-                                 kept_by="worked_example" if limitation else "known_value")
+                                 kept_by=outcome[3] if len(outcome) > 3 else "worked_example" if limitation else "known_value")
                     return
                 continue
             if self._out_of_time(spec, entry):
@@ -2175,6 +2281,8 @@ class SecondImpl:
                 entry.pop("shape_note", None)
             if res["status"] == AGREE:
                 self._finish(spec, entry, AGREE, f"{res.get('compared', 0)} input(s) compared"
+                             + ("; without the part the study's code does where it calls the function (read there, not "
+                                f"compared): {entry['done_by_caller']['part']}" if entry.get("done_by_caller") else "")
                              + (f"; {entry['shape_note']}" if entry.get("shape_note") else "")
                              + (f"; {entry['setup_note']}" if entry.get("setup_note") else ""))
                 return
@@ -2425,7 +2533,9 @@ class SecondImpl:
     async def _adjudicate(self, spec: _fs.Spec, entry: dict[str, Any]) -> tuple[str, str] | None:
         if not self._spend(entry, "adjudicate"):
             return None
+        callers = callers_text(self.root, spec.name)
         prompt = self.prompts["adjudicate"].substitute(
+            callers_block=numbered(callers) or "(no other place in the study's code uses it)",
             step_block=_spec_block(spec, self.protocol), main_code=_function_source(self.model_path, spec.name) or spec.signature,
             reference_code=self._ref_path(spec.name).read_text(encoding="utf-8").strip(), cases_block=cases_text(entry["disagreements"]))
         try:
@@ -2435,8 +2545,11 @@ class SecondImpl:
             raise
         except Exception:  # noqa: BLE001 -- spent; read as ambiguous
             reply = ""
-        verdict, reason = parse_verdict(reply)
+        verdict, reason = parse_verdict(reply, callers)
         entry["adjudication"] = {"round": entry["rounds"], "verdict": verdict, "reason": reason, "acted": False}
+        if verdict == DONE_BY_CALLER:
+            entry["adjudication"]["callers"] = _callers_sha(callers)
+            entry["adjudication"]["line"] = _line_of(callers, (_parse_json(reply) or {}).get("line"))
         self._done_call(entry)
         return verdict, reason
 
@@ -2463,6 +2576,12 @@ class SecondImpl:
             adj["outcome"] = "first version kept: it meets the plan's worked example"
             return (UNRESOLVED, f"the first version meets the plan's worked example for {eid} and the second does not, also "
                                 "when written again", limitation_example_kept(spec, eid, self._example_confirmed(eid)))
+        if verdict == MAIN_WRONG and self.repair_by_writer and not self.writer_can_repair(spec.name):
+            # No one is left to repair it, and one model's reading of two versions does not end a study
+            # (core/stop_power.py): what it found is written down and the paper says it.
+            adj["outcome"] = "not repaired: no round of the code's writer is left"
+            return (UNRESOLVED, "the judge found the first version wrong, and the code's writer has no round left to repair it",
+                    limitation_found_wrong(spec, reason, entry.get("disagreements") or []), "found_wrong")
         if verdict == MAIN_WRONG and self.repair_by_writer:
             # The repair is the writer's: nothing is pending or to be undone, and the next pass compares the code the
             # writer leaves with the same second version, from the start. Every other function is compared again too
@@ -2530,17 +2649,23 @@ class SecondImpl:
             entry["disagreements"] = []
             self.record["code_sha"] = _sha(self.model_path)
             return None
-        if verdict == REFERENCE_WRONG:
+        if verdict in (REFERENCE_WRONG, DONE_BY_CALLER):
             if int(entry.get("rewrites") or 0) >= 1:
                 return UNRESOLVED, "the second version was rewritten once and still differs"
             entry["rewrites"] = 1
             old = self._ref_path(spec.name).read_text(encoding="utf-8").strip() if self._ref_path(spec.name).is_file() else ""
-            note = (f"Your earlier version:\n\n```python\n{old}\n```\n\nA reader of the description judged it wrong: {reason}\n"
-                    "Write the function again from the description.")
+            said = (f"A reader of the description judged it wrong: {reason}\nWrite the function again from the description."
+                    if verdict == REFERENCE_WRONG else
+                    f"The study does a part of the description outside this function: {reason}\nWrite the function again so "
+                    "that it returns the value before that part, and everything else as the description says.")
+            note = f"Your earlier version:\n\n```python\n{old}\n```\n\n{said}"
             why = await self._write_reference(spec, entry, rewrite=note, kind="rewrite", own_source=old)
             if why:
                 return UNCONFIRMED, f"the second version could not be rewritten: {why}"
             adj["outcome"] = "reference rewritten"
+            if verdict == DONE_BY_CALLER:
+                # read by the judge in the calling code, not compared by FI; that code must stay as it was (:meth:`run_all`)
+                entry["done_by_caller"] = {"part": reason, "line": str(adj.get("line") or ""), "callers": adj.get("callers")}
             return None
         if entry.get("only_at_made_inputs"):
             # Neither version is wrong, and they agree wherever the study calls the function: they part only at inputs FI
@@ -2575,6 +2700,15 @@ class SecondImpl:
         self._budget_left()
         for spec in selected:
             entry = funcs.get(spec.name)
+            kept = entry.get("done_by_caller") if isinstance(entry, dict) else None
+            if kept and kept.get("callers") != _callers_sha(callers_text(self.root, spec.name)):
+                # The code around a use of the function changed (the line, a limit's value, a new use): what the judge read
+                # there is about other code, and the second version, written without that part, can no longer show it
+                # missing. Both are compared again from the description.
+                self._ref_path(spec.name).unlink(missing_ok=True)
+                for key in ("done_by_caller", "adjudication", "pending"):
+                    entry.pop(key, None)
+                entry.update({"status": WORKING, "rounds": 0, "rewrites": 0, "disagreements": []})
             if entry is None:
                 entry = funcs[spec.name] = {"status": WORKING, "rounds": 0, "inputs_tried": 0, "disagreements": [], "same_family": None}
             elif entry.get("status") in FINAL:

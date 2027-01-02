@@ -885,6 +885,42 @@ def test_only_an_open_finding_that_says_different_and_changes_a_result_counts(tm
     assert cr.flagged_checks(tmp_path / "nowhere", code, names) == {}
 
 
+def test_a_check_computed_otherwise_that_still_tests_the_code_is_not_called_not_shown(tmp_path: Path) -> None:
+    # Live: three checks that came out right, each computed in another way than the plan's words, were printed "not shown".
+    for i, (said, flagged) in enumerate((({"no_test": False}, False), ({"no_test": True}, True), ({}, True))):
+        root, code, protocol = _cup(tmp_path / str(i))
+        name = protocol["oracles"][1]["name"]  # a name the item holds whole, so the finding's words name it too
+        rec = cr.load(root)
+        rec["problems"] = [{**rec["problems"][0], "text": cr.check_item(protocol["oracles"][1]), "changes_result": False, **said}]
+        cr.save(root, rec)
+        assert (name in cr.flagged_checks(root, code, [name])) is flagged, said
+        assert "computed differently from the plan" in cr.write_note(root, code), "the difference is told either way"
+    # Another finding that names the check still counts.
+    root, code, protocol = _cup(tmp_path / "other")
+    rec = cr.load(root)
+    rec["problems"] = [{**rec["problems"][0], "no_test": False},
+                       {"id": "L1", "kind": "logic", "status": "different", "text": "cup_at_room_temperature returns a typed zero."}]
+    cr.save(root, rec)
+    assert list(cr.flagged_checks(root, code, [LONG_NAME, "cup_at_room_temperature"])) == ["cup_at_room_temperature"]
+
+
+def test_whether_a_check_tests_the_code_is_kept_for_checks_only_and_from_every_part() -> None:
+    reqs = [{"id": "R1", "kind": "check", "text": "c", "headline": False}, {"id": "R2", "kind": "metric", "text": "m", "headline": False}]
+
+    def part(said: object, status: str = "different") -> list[dict[str, Any]]:
+        row = {"status": status, "file": "simulate.py", "line": 3, "note": "another case", "no_test": said}
+        return cr.parse({"requirements": [{"id": "R1", **row}, {"id": "R2", **row}]}, reqs) or []
+
+    assert part(False)[0]["no_test"] is False and "no_test" not in part(False)[1] and "no_test" not in part("no")[0]
+    merged = {a_b: cr.merge_parts([part(a_b[0]), part(a_b[1])])[0].get("no_test") for a_b in
+              ((False, False), (False, True), (True, False), (False, None), (None, False))}
+    assert merged == {(False, False): False, (False, True): True, (True, False): True, (False, None): None, (None, False): None}
+    for order in (1, -1):  # the part that calls it done as the plan says counts too
+        both = cr.merge_parts([part(False), part(True, "implemented")][::order])[0]
+        assert both["status"] == "different" and both["no_test"] is True
+    assert cr.merge_parts([part(False), part(None, "missing")])[0]["no_test"] is False, "a part without the check says nothing of it"
+
+
 def test_two_checks_with_one_item_are_not_named_for_an_answer_that_cannot_tell_them_apart(tmp_path: Path) -> None:
     other = LONG_NAME[:60] + " (the second cup)"
     root, code, protocol = _cup(tmp_path, second_long_name=other)

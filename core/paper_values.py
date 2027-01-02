@@ -1109,7 +1109,7 @@ def load(quest_root: Path | str, protocol: dict[str, Any] | None = None,
 
 def with_derived(cells: list[dict[str, Any]], quest_root: Path | str) -> list[dict[str, Any]]:
     """``cells`` with each quantity the analysis worked out for a setting (core/worked_out.py ``by_setting``) put in
-    that setting's cell as a metric of one value: it has no interval (n is 1) and no key reads more of it than it is. A quantity
+    that setting's cell (or the cell of a value compared inside its runs) as a metric of one value: it has no interval (n is 1) and no key reads more of it than it is. A quantity
     a trial gave a number for keeps its own record, and a number that is not finite is not kept. Without a record, or for a quantity
     worked out once for the whole study, the cells are as they were."""
     from . import frame_table as _table, worked_out as _worked_out
@@ -1125,7 +1125,7 @@ def with_derived(cells: list[dict[str, Any]], quest_root: Path | str) -> list[di
     for c in cells:
         key = str(c.get("key") or _table.cell_key(c.get("cell") or {}))
         own = c.get("metrics") or {}
-        add = {} if c.get("level") else {i: m for i, m in extra.get(key, {}).items() if not _worked_out.has_value(own.get(i))}
+        add = {i: m for i, m in extra.get(key, {}).items() if not _worked_out.has_value(own.get(i))}
         out.append({**c, "metrics": {**(c.get("metrics") or {}), **add}} if add else c)
     return out
 
@@ -2718,11 +2718,17 @@ def _inputs(rec: Records, key: Key) -> dict[str, Any]:
 
 
 def _in_axis_names(rec: Records, key: Key) -> Key:
-    """``key`` with each axis named by the short name FI gave it turned back to the axis's own name."""
-    def back(where: dict[str, Pick] | None) -> dict[str, Pick] | None:
-        return None if where is None else {rec.real(a): p for a, p in where.items()}
+    """``key`` with each axis named by the short name FI gave it turned back to the axis's own name (:func:`_settings_named`)."""
+    return replace(key, where=_settings_named(rec, key.where),
+                   operand_where=None if key.operand_where is None else _settings_named(rec, key.operand_where))
 
-    return replace(key, where=back(key.where) or {}, operand_where=back(key.operand_where))
+
+def _settings_named(rec: Records, where: dict[str, Pick]) -> dict[str, Pick]:
+    """``where`` by the axes' own names, with ``all`` or ``each`` read as the setting of that name on an axis that has one
+    (groups ``all``, ``major``, ``minor``): read as "pool them", it mixed that setting with the others, and a value that
+    differs between them had none."""
+    named = {rec.real(a): p for a, p in where.items()}
+    return {a: Pick("value", p.kind) if p.kind != "value" and p.kind in rec.axes().get(a, []) else p for a, p in named.items()}
 
 
 def _settings_run(rec: Records, picks: list[tuple[str, Any]]) -> set[str]:
@@ -3004,7 +3010,7 @@ def _series_design_tail(rec: Records, shown: str, body: str) -> str:
     (:func:`metrics_read`) at the settings it names ran at (:func:`core.optimise_search.design_tail`)."""
     where_text = _grammar(body).split("|")[0].partition("@")[2]
     try:
-        where = {rec.real(a): p for a, p in _where(where_text).items()}
+        where = _settings_named(rec, _where(where_text))
     except Exception:  # noqa: BLE001 -- a key FI cannot read names no rows
         return ""
     entries: list[dict[str, Any]] = []

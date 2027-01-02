@@ -506,6 +506,8 @@ def reading_check(check: str) -> str:
     """The bare name of a check named with what it stands for (``before_run:<check>:<what it found>``,
     ``execute_reflect:<check>``)."""
     parts = check.split(":")
+    if parts[0] == SECOND_VERSION_REPAIR:
+        return check  # the function is what it is about: one settled says nothing of another
     return parts[1] if parts[0] in (BEFORE_RUN, "execute_reflect") and len(parts) > 1 else parts[0]
 
 
@@ -522,6 +524,8 @@ def is_reading(check: str) -> bool:
 
     if check == FINDING_REPAIR or check.startswith(FINDING):
         return True
+    if check.split(":", 1)[0] == SECOND_VERSION_REPAIR:
+        return True  # that two versions differ is measured, but that the study's is the wrong one is one model's reading
     key = reading_check(check)
     source = _protocol_check.SOURCE if key == "protocol" else next((m.SOURCE for n, m, _ in static_checks() if n == key), None)
     return source is not None and not _stop_power.may_stop(source)

@@ -270,3 +270,48 @@ def test_a_declared_smallest_returned_at_some_settings_and_worked_out_at_others_
     assert "worked out from the runs of the setting together; no interval: no error above 0 is recorded for it" in {r[-1] for r in table.rows}
     # FI's table of what the trials returned holds no value the analysis worked out
     assert len([r for r in rows if r["metric"] == "n_shapes"]) == 1
+
+
+def _with_methods(root):
+    """The quest whose runs each compare two ways of watering: FI records each way under the run's own setting."""
+    path = root / "raw" / "trials.json"
+    cells = json.loads(path.read_text(encoding="utf-8"))["cells"]
+    inside = [{**c, "cell": {**c["cell"], "way": way}, "key": f"{c['key']},way={way}", "level": {"way": way}}
+              for c in cells for way in ("drip", "spray")]
+    path.write_text(json.dumps({"cells": [*cells, *inside]}), encoding="utf-8")
+    return root
+
+
+def test_a_result_given_for_each_value_compared_inside_a_run_is_taken_at_each(tmp_path):
+    root = _with_methods(_quest(tmp_path))
+    result = {"by_setting": {_key(w, "clay"): {"odd_share": {"drip": w / 10, "spray": w / 5}} for w in (1, 2)}}
+    result["by_setting"][_key(3, "clay")] = {"odd_share": {"drip": 0.9, "hose": 0.1}}   # a name no run compared
+    result["by_setting"][_key(1, "sand")] = {"odd_share": {"drip": None, "spray": 0.7}}  # no value for one of them
+    kept = worked_out.keep(root, result, PLAN)["odd_share"]
+    assert kept == {_key(1, "clay") + ",way=drip": 0.1, _key(1, "clay") + ",way=spray": 0.2, _key(2, "clay") + ",way=drip": 0.2,
+                    _key(2, "clay") + ",way=spray": 0.4, _key(1, "sand") + ",way=spray": 0.7}
+    rec = pv.load(root, PLAN)
+    assert pv.resolve("odd_share @ water=2, soil=clay, way=spray", rec).text == "0.4000"
+    assert "height" not in worked_out.keep(root, {"by_setting": {_key(1, "clay"): {"height": {"drip": 5.0, "spray": 6.0}}}}, PLAN)
+
+def test_a_result_given_for_each_combination_compared_inside_a_run_is_taken_at_each(tmp_path):
+    root = _quest(tmp_path)
+    path = root / "raw" / "trials.json"
+    cells = json.loads(path.read_text(encoding="utf-8"))["cells"]
+    both = [{"way": way, "dose": dose} for way in ("drip", "spray") for dose in (1, 2)]
+    path.write_text(json.dumps({"cells": [*cells, *({**c, "cell": {**c["cell"], **level}, "level": level,
+                                                     "key": f"{c['key']},way={level['way']},dose={level['dose']}"}
+                                                    for c in cells for level in both)]}), encoding="utf-8")
+    result = {"by_setting": {
+        _key(1, "clay"): {"odd_share": {"way=drip,dose=1": 0.1, "dose=2.0, way=drip": 0.2}},     # in any order, a number said any way
+        _key(2, "clay"): {"odd_share": {"way=drip,dose=3": 0.3}},                                 # a combination no run compared
+        _key(3, "clay"): {"odd_share": {"drip": 0.4}}}}                                           # one value of two names none
+    assert worked_out.keep(root, result, PLAN)["odd_share"] == {_key(1, "clay") + ",way=drip,dose=1": 0.1,
+                                                                _key(1, "clay") + ",way=drip,dose=2": 0.2}
+    for given in ({"way=drip,dose=1": 0.1, "dose=1,way=drip": 0.9}, {"dose=99,dose=1,way=drip": 0.1}):    # two values for one; a setting named twice
+        assert not worked_out.keep(root, {"by_setting": {_key(1, "clay"): {"odd_share": given}}}, PLAN)
+    # with one setting compared, its name may stand with the value too
+    (other := tmp_path / "one").mkdir()
+    root = _with_methods(_quest(other))
+    result = {"by_setting": {_key(1, "clay"): {"odd_share": {"way=drip": 0.5, "spray": 0.6}}}}
+    assert worked_out.keep(root, result, PLAN)["odd_share"] == {_key(1, "clay") + ",way=drip": 0.5, _key(1, "clay") + ",way=spray": 0.6}

@@ -125,16 +125,17 @@ _SKIP_PREFIXES = (".fi/trials/", ".fi/io/", ".fi/improve/", ".fi/optimisation/",
 @functools.lru_cache(maxsize=1)
 def _fi_live_files() -> tuple[frozenset[str], tuple[str, ...]]:
     """``(exact paths, path prefixes)`` of the files in ``.fi/`` that FI itself writes while a round runs (its sign of
-    life, its logs, the model-call and cost records and their notes). Taken from the constants of the modules that write
-    them, so a renamed file is renamed here too and the tripwire never reads FI's own write as the agent's. Any other
-    file in ``.fi/`` is still watched."""
-    from . import attempt_records as _ar, engine as _engine, record_anchor as _anchor, run_marker as _marker
+    life, its logs, the model-call and cost records and their notes, the picture of the thing studied, which is drawn while
+    the code is written). Taken from the constants of the modules that write them, so a renamed file is renamed here too
+    and the tripwire never reads FI's own write as the agent's. Any other file in ``.fi/`` is still watched."""
+    from . import attempt_records as _ar, engine as _engine, record_anchor as _anchor, run_marker as _marker, \
+        setup_schematic as _picture
     fi = Path(".fi")
     exact = {Path(_marker.RECORD).as_posix(), Path(_marker.HISTORY).as_posix(),
              (fi / _engine.PROGRESS_LOG_NAME).as_posix(), (fi / "cost.summary.json").as_posix()}
     exact |= {(fi / n).as_posix() for n in (_ar.MODEL_CALLS, _ar.MODEL_CALLS_LOST, _ar.MODEL_CALLS_AFTER_SEAL,
-                                            _ar.MODEL_CALLS_CLOSED, _anchor.HEADS_LOST)}
-    return frozenset(exact), ((fi / _anchor.HEADS).as_posix(),)
+                                            _ar.MODEL_CALLS_CLOSED, _anchor.HEADS_LOST, _picture.RECORD, _picture.FILE)}
+    return frozenset(exact), ((fi / _anchor.HEADS).as_posix(), f"{(fi / _picture.WORK).as_posix()}/")
 
 
 def _is_fi_live(rel: str) -> bool:
@@ -324,8 +325,9 @@ _ENTRY = ('if [ -f requirements.txt ]; then pip install -q --user -r requirement
 
 def parse_stream(stdout: str) -> dict[str, Any]:
     """What ``claude -p --output-format stream-json --verbose`` printed: ``{"session_id", "message", "is_error",
-    "events"}``. The session id is on the ``system``/``init`` event and on the closing ``result`` event; the last message
-    is the ``result`` event's ``result`` (or, when there is none, the last text an ``assistant`` event carried)."""
+    "events", "usage"}`` (``usage``: the token counts and turns of every ``result`` event added up). The session id is on
+    the ``system``/``init`` event and on the closing ``result`` event; the last message is the ``result`` event's
+    ``result`` (or, when there is none, the last text an ``assistant`` event carried)."""
     session, message, last_text, is_error, events = "", "", "", False, 0
     usage: dict[str, int] = {}
     for line in (stdout or "").splitlines():
@@ -343,7 +345,10 @@ def parse_stream(stdout: str) -> dict[str, Any]:
             session = event["session_id"]
         kind = event.get("type")
         if kind == "result":
-            usage = usage_of(event.get("usage"), event.get("num_turns"))
+            # One result per turn of the conversation: a command that ends in the background starts another turn, so a round
+            # can hold several, each with its own count.
+            for k, v in usage_of(event.get("usage"), event.get("num_turns")).items():
+                usage[k] = usage.get(k, 0) + v
             if isinstance(event.get("result"), str):
                 message = event["result"]
             is_error = bool(event.get("is_error")) or str(event.get("subtype") or "").startswith("error")
@@ -380,6 +385,10 @@ class ClaudeCliRunner:
     prompt goes on stdin, never on the command line. ``launcher`` replaces the ``claude`` program, ``docker`` the
     ``docker`` program (a test's stand-in).
     """
+
+    #: On this computer: how the CLI decides about its file tools, and what it may do without asking (the rest is refused).
+    host_mode: str = "acceptEdits"
+    host_allows: tuple[str, ...] = HOST_COMMANDS
 
     def __init__(self, *, mode: str = "host", home_dir: Path | None = None, model: str = "", effort: str = "",
                  image: str = IMAGE, memory_gb: float = 4.0, cpus: float = 2.0, max_processes: int = 1024,
@@ -440,8 +449,8 @@ class ClaudeCliRunner:
         if self.mode == "docker":
             args += ["--permission-mode", "bypassPermissions"]
         else:
-            args += ["--restricted", "--permission-mode", "acceptEdits", "--permission-prompts", "none",
-                     "--allowedTools", *HOST_COMMANDS]
+            args += ["--restricted", "--permission-mode", self.host_mode, "--permission-prompts", "none",
+                     "--allowedTools", *self.host_allows]
         if self.model:
             args += ["--model", self.model]
         if self.effort:
@@ -1181,7 +1190,7 @@ class AgentCoder:
                 touched.append(f"{rel} ({what} {place})")
             except OSError as e:  # noqa: BLE001
                 touched.append(f"{rel} ({what} {place}; could not be put back: {e!r})")
-        for rel in sorted(now_dirs - old_dirs, key=len, reverse=True):
+        for rel in sorted((d for d in now_dirs - old_dirs if not _is_fi_live(f"{d}/")), key=len, reverse=True):
             with contextlib.suppress(OSError):
                 (self.quest_root / rel).rmdir()
         return touched

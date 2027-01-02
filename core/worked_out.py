@@ -11,8 +11,10 @@ tables of every setting (core/results_by_setting.py) and to the values the write
 Only what FI can place is taken: a result the plan declares, that no trial gave a number for (one a trial names without a
 value, because it takes all the runs of a setting, is such a result), as a finite number under a key that names one of the
 settings that ran. A key can leave settings out (``load=1.5`` for ``load=1.5,N=500``) where only one setting that ran has the
-values it gives, or only one of the sub-study that varies just the settings it names (:class:`_Settings`). One setting given
-two different numbers for a result keeps neither.
+values it gives, or only one of the sub-study that varies just the settings it names (:class:`_Settings`). A result given
+one number for each value compared inside a run (``{"mean_gain": {"rule_a": 1.2, "rule_b": 0.4}}``) is taken at each of them,
+when every name there is one of the values FI recorded for that setting. One setting given two different numbers for a result
+keeps neither.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import named_settings as _named_settings
+from . import in_run as _in_run, named_settings as _named_settings
 
 #: Where the analysis FI writes keeps the quantities it worked out (core/analysis_frame.py).
 DERIVED = Path("data") / "results" / "derived.json"
@@ -59,11 +61,20 @@ _NEXT = re.compile(r",\s*(?=[A-Za-z_]\w*\s*=)")
 
 
 def _named(key: str) -> dict[str, str] | None:
-    """``{setting: value}`` of a key like ``load=1.5,N=500``; ``None`` for a key that is anything else."""
+    """``{setting: value}`` of a key like ``load=1.5,N=500``; ``None`` for a key that is anything else, or that names one
+    setting twice."""
     pairs = [part.partition("=") for part in _NEXT.split(key.strip())]
     if any(not eq or not re.fullmatch(r"\s*[A-Za-z_]\w*\s*", name) for name, eq, _value in pairs):
         return None
-    return {name.strip(): _plain(value) for name, _eq, value in pairs}
+    said = {name.strip(): _plain(value) for name, _eq, value in pairs}
+    return said if len(said) == len(pairs) else None
+
+
+def _value_name(name: str) -> str:
+    """How a result names a value compared inside a run: the value itself, or with its setting (``way=drip``; several are
+    compared together: ``dose=2,way=drip``, in any order)."""
+    pairs = _named(name)
+    return _plain(name) if pairs is None else ",".join(f"{k}={v}" for k, v in sorted(pairs.items()))
 
 
 class _Index:
@@ -87,13 +98,27 @@ class _Index:
 class _Settings:
     """The settings that ran, and which of them a key of a result names."""
 
-    def __init__(self, cells: list[dict[str, Any]], protocol: dict[str, Any]) -> None:
+    def __init__(self, cells: list[dict[str, Any]], protocol: dict[str, Any], inside: list[dict[str, Any]] | None = None) -> None:
         self.raw = {str(c["key"]): c for c in cells if c.get("key")}
+        #: The values compared inside each run of a setting, by :func:`_value_name`: ``{setting key: {value: the key of its own record}}``.
+        self.inside: dict[str, dict[str, str]] = {}
+        #: The record of each of those values, by its key.
+        self.inside_raw: dict[str, dict[str, Any]] = {}
+        for c in inside or []:
+            key, level = str(c.get("key") or ""), c.get("level")
+            if isinstance(level, dict) and level and key.endswith(end := "," + _in_run.level_key(level)):
+                known = self.inside.setdefault(key[: -len(end)], {})
+                known[_value_name(_in_run.level_key(level))] = key
+                if len(level) == 1:
+                    (value,) = level.values()
+                    known[_plain(value)] = key
+                self.inside_raw[key] = c
         placed = [(k, c["cell"]) for k, c in self.raw.items() if isinstance(c.get("cell"), dict)]
         self._names = [k for k, _cell in placed]
         self._ran = _Index([{str(a): _plain(v) for a, v in cell.items()} for _k, cell in placed])
         #: The names some trial gave a number for: FI's record of the trials holds those.
-        self.recorded = {str(n) for c in cells if isinstance(c.get("metrics"), dict) for n, m in c["metrics"].items() if has_value(m)}
+        self.recorded = {str(n) for c in (*cells, *(inside or [])) if isinstance(c.get("metrics"), dict)
+                         for n, m in c["metrics"].items() if has_value(m)}
         subs = protocol.get("sub_studies")
         self.parts = [(frozenset(map(str, s["vary"])), {str(k): _plain(v) for k, v in (s.get("hold") or {}).items()})
                       for s in (subs if isinstance(subs, list) else [])
@@ -161,6 +186,21 @@ class _Settings:
         return None if any(w in self._ran.words and w not in here for w in words) else self._names[one]
 
 
+def _by_inside(entry: Any, known: dict[str, str]) -> dict[str, float]:
+    """``{key of the record: number}`` of a result given for each value compared inside a run (``known``); empty when a name in
+    it is none of those values, two names of one value disagree, or something there is neither a number nor empty."""
+    if not isinstance(entry, dict) or not entry or not known:
+        return {}
+    out: dict[str, float] = {}
+    for name, value in entry.items():
+        key, number = known.get(_plain(str(name)), known.get(_value_name(str(name)))), _number(value)
+        if key is None or (number is None and value is not None):
+            return {}
+        if number is not None and out.setdefault(key, number) != number:
+            return {}
+    return out
+
+
 def has_value(metric: Any) -> bool:
     """Whether a trial record's ``metric`` holds a number of any trial."""
     raw = metric.get("values") if isinstance(metric, dict) else None
@@ -173,7 +213,8 @@ def _settings(quest_root: Path, protocol: dict[str, Any]) -> _Settings:
         cells = json.loads((quest_root / "raw" / "trials.json").read_text(encoding="utf-8")).get("cells")
     except (OSError, ValueError, AttributeError):
         cells = None
-    return _Settings([c for c in cells if isinstance(c, dict) and not c.get("level")] if isinstance(cells, list) else [], protocol)
+    cells = [c for c in cells if isinstance(c, dict)] if isinstance(cells, list) else []
+    return _Settings([c for c in cells if not c.get("level")], protocol, [c for c in cells if c.get("level")])
 
 
 def from_result(result: Any, settings: _Settings, names: set[str]) -> dict[str, dict[str, float]]:
@@ -188,11 +229,14 @@ def from_result(result: Any, settings: _Settings, names: set[str]) -> dict[str, 
         if not isinstance(node, dict):
             return
         for key, entry in node.items():
-            mine = {n: v for n in names if (v := _number(entry.get(n))) is not None} if isinstance(entry, dict) else {}
+            mine = {n: entry[n] for n in names if _number(entry.get(n)) is not None or isinstance(entry.get(n), dict)
+                    } if isinstance(entry, dict) else {}
             where = settings.place(str(key), above) if mine else None
-            for name, value in mine.items() if where is not None else ():
-                if found.setdefault(name, {}).setdefault(where, value) != value:
-                    clash.add((name, where))
+            for name, given in mine.items() if where is not None else ():
+                one = _number(given)
+                for at, value in ({where: one} if one is not None else _by_inside(given, settings.inside.get(where) or {})).items():
+                    if found.setdefault(name, {}).setdefault(at, value) != value:
+                        clash.add((name, at))
             walk(entry, (*above, str(key)))
 
     walk(result, ())
@@ -206,7 +250,8 @@ def _where_defined(found: dict[str, dict[str, float]], settings: _Settings, plan
     from . import trial_checks as _trial_checks
 
     none_at = dict(_trial_checks._metric_names(plan))
-    kept = {n: {k: v for k, v in by.items() if not _trial_checks._undefined_here(none_at.get(n) or {}, settings.raw[k])}
+    kept = {n: {k: v for k, v in by.items() if not _trial_checks._undefined_here(
+        none_at.get(n) or {}, settings.raw.get(k) or settings.inside_raw[k])}
             for n, by in found.items()}
     return {n: by for n, by in kept.items() if by}
 

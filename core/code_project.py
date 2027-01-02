@@ -25,6 +25,7 @@ from typing import Any
 from . import experiment_deps as _experiment_deps
 from .execution import scrub_secrets
 from . import proc_tree as _proc_tree
+from . import study_runs as _study_runs
 from .proc_tree import ProcessTree as _ProcessTree
 from . import mc_error as _mc_error
 from . import metric_spec as _metric_spec
@@ -1630,13 +1631,15 @@ def delivered_seconds(quest_root: Path) -> float | None:
     return float(t) if record.get("code") == code_digest(quest_root) else None
 
 
-def verify(quest_root: Path, *, run_timeout_s: float = 900.0, install_timeout_s: float = 900.0) -> dict[str, Any]:
+def verify(quest_root: Path, *, run_timeout_s: float = 900.0, install_timeout_s: float = 900.0,
+           beside_picture: bool = False) -> dict[str, Any]:
     """Run ``code/`` the way a person would: a fresh environment, only ``requirements.txt`` installed, then
     ``python run.py``. Never raises; returns ``{"ok": bool, "status": "ran" | "ran_figures_failed" | "failed" |
     "not_finished", "reason": plain words, "says": ...}`` (also saved to ``needs/CODE_PROJECT_CHECK.json``). ``ran_figures_failed``
     is a rerun that reproduced the results and only a figure was not drawn, as in the run: ``ok`` is True. ``not_finished`` is a run that
     installed and was still going when ``run_timeout_s`` ran out: FI stopped it (the whole process tree), and that
-    is not a failure, so ``ok`` is False but only ``failed`` deserves a warning."""
+    is not a failure, so ``ok`` is False but only ``failed`` deserves a warning. ``beside_picture``: the study asks for a
+    picture, whose render is to stand still beside this run (``core/study_runs.py``)."""
     import subprocess
     import time
 
@@ -1671,7 +1674,7 @@ def verify(quest_root: Path, *, run_timeout_s: float = 900.0, install_timeout_s:
                 # a record copied in from the study's folder keeps its old time (stage_inputs): this run's are newer
                 run_since = time.time() - 1.0
                 # A tree, not just the child: run.py starts a worker process per cell, and a timeout must stop them all.
-                with _ProcessTree(
+                with _study_runs.Runs(beside_picture), _ProcessTree(
                     [str(py), str(code_dir / RUN)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                     encoding="utf-8", errors="replace", cwd=code_dir, env=scrub_secrets(),
                 ) as tree:

@@ -2180,6 +2180,7 @@ def test_the_list_of_faults_tests_the_functions_the_outline_names(tmp_path: Path
 @pytest.mark.parametrize("name, reading", [
     ("grid_keys", True), ("execute_reflect:grid_keys", True), ("before_run:grid_keys:ab12", True), ("typed_constants", True),
     ("undefined_names", True), ("independent_check", True), ("protocol", True),
+    ("second_impl.repair", True), ("second_impl.repair:rate", True),
     ("run", False), ("known_answers", False), ("known_answers:x", False), ("equation_tests:E1", False),
     ("execute_reflect", False), ("before_run", False), ("before_run:small_run_crash:ab12", False), ("small_run", False),
     ("implement_oracle:limit", False), ("typed_results", False), ("something_new", False)])

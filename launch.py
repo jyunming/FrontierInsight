@@ -4374,6 +4374,7 @@ def _doctor(deep: bool = False) -> int:
     from generation._pdf_engine import find_pdf_engine
     from generation._html_pdf import find_html_browser
     from generation._office_pdf import find_libreoffice
+    from core.drawing.find import blender_status
 
     started = _time.monotonic()
     ok_mark, no_mark, unknown_mark = "  OK  ", " MISS ", "  ?   "
@@ -4438,6 +4439,19 @@ def _doctor(deep: bool = False) -> int:
         fixes.append(
             "LibreOffice https://www.libreoffice.org/download/\n"
             "                     only needed to check slides.pptx in the visual check"
+        )
+
+    def _blender() -> str:
+        found, why = blender_status()
+        if not found:
+            raise _DoctorMiss(why)
+        return f"Blender {found[1]} at {found[0]}"
+
+    blender = row("Blender 5+ (drawing)", _blender, timeout_s=25.0)
+    if not blender and "Blender 5+ (drawing)" not in unanswered:
+        fixes.append(
+            "Blender     https://www.blender.org/download/   (version 5 or newer)\n"
+            "                     only needed for the drawing of the studied object"
         )
 
     if deep:

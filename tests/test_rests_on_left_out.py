@@ -165,6 +165,9 @@ def test_limits_on_a_left_out_result_are_not_judged(tmp_path: Path) -> None:
     only = {**MIXER, "tables": [{**LIMITS, "conditions": LIMITS["conditions"][1:]}]}
     made, wrong, _ = asked_tables.tables(rec, only)
     assert made == [] and len(wrong) == 1
+    plain = {**MIXER, "tables": [{"shows": ["clarity"], "rows": ["mixer"], "columns": "speed", "at": {"step": 0.05}}]}
+    made, wrong, _ = asked_tables.tables(rec, plain)
+    assert made == [] and wrong == ["the table of clarity: FI left clarity out of the results (a test failed)"]
 
 
 def test_limits_on_a_result_no_trial_gave_are_not_judged() -> None:

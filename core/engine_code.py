@@ -3379,7 +3379,8 @@ class CodeStageMixin:
         may be other models) from the function's description alone, and the two are run on the same inputs in the quest's
         environment (core/second_impl.py). A difference is settled by a judge; the first function is repaired only if the
         repair still passes its own checks. What cannot be settled is recorded (``.fi/second_impl.json``) and said in the
-        paper; nothing here stops a quest or asks anyone. Counts are saved before each request, so a resume
+        paper; nothing here stops a quest or asks anyone (with a coding agent, a function found wrong goes back to it
+        while it has a round left, and is written down after that). Counts are saved before each request, so a resume
         asks nothing twice. ``True`` when a repair changed the model's package."""
         ex = self.config.execution
         try:
@@ -3465,7 +3466,7 @@ class CodeStageMixin:
                 quest_root=self.quest_root, package=package, specs=specs, protocol=protocol,
                 prompts={"write": self._prompts["second_impl_write"], "adjudicate": self._prompts["second_impl_adjudicate"]},
                 chat=chat, run=self._run_apart_from_study(exec_env, comparison=True), repair_main=repair_main, still_passes=still_passes, passages=passages,
-                repair_by_writer=agent,
+                repair_by_writer=agent, writer_can_repair=self._agent_may_repair_second_version,
                 time_budget_s=None if room is None else _second_impl.MORE_TIME_FRACTION * float(room),
                 more_time_s=max(_second_impl.COMPARE_BASE_S,
                                 _second_impl.MORE_TIME_FRACTION * float(self.config.execution.timeout_s)),
@@ -3491,6 +3492,10 @@ class CodeStageMixin:
                     self._log.info("[implement] a second version of %s differs from the first, but the first meets the "
                                    "plan's worked example that FI tests it with and the second does not, also when written "
                                    "again: the first is kept and the quality report says why", name)
+                elif status == _second_impl.UNRESOLVED and e.get("found_wrong"):
+                    self._log.warning("[implement] a second version of %s differs from the first and a model's reading says "
+                                      "the first is wrong; the coding agent has no round left to repair it, so the paper "
+                                      "says it and the study goes on", name)
                 elif status == _second_impl.UNRESOLVED:
                     self._log.warning("[implement] a second version of %s differs from the first and FI could not settle which "
                                       "is right; the paper says so", name)
@@ -3505,6 +3510,12 @@ class CodeStageMixin:
         except Exception as e:  # noqa: BLE001 -- a second version is a check on top; its failure never stops a quest
             self._log.warning("[implement] the check with a second version of the model's functions could not be made: %r", e)
             return False
+
+    def _agent_may_repair_second_version(self, name: str) -> bool:
+        """The coding agent has a round left in which to repair the function a second version shows wrong, and it was not
+        already written down in a pass made without one (core/agent_build.py ``settled_readings``)."""
+        return not (getattr(self, "_no_agent_round_after", False)
+                    or f"{SECOND_VERSION_REPAIR}:{name}" in getattr(self, "_settled_readings", ()))
 
     async def _captured_calls(self, state: QuestState, protocol: dict[str, Any], package: str, specs: list[Any],
                               exec_env: Any, *, depends: bool = False) -> dict[str, list[dict[str, Any]]]:

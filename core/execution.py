@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import math
 import os
@@ -34,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping, Protocol
 
 from core.fi_home import fi_home
 from core.proc_tree import AsyncProcessTree
+from core.study_runs import Runs
 from . import proc_tree as _proc_tree
 
 if TYPE_CHECKING:
@@ -360,7 +362,19 @@ class Executor(Protocol):
         return None
 
 
-class VenvExecutor:
+class _WithRuns:
+    """An executor's sign that it runs the study's code now (core/study_runs.py): a picture is not rendered beside it."""
+
+    #: Whether the study asks for a picture (``output.system_schematic``; the Engine sets it before the first run): without
+    #: one nobody looks for the sign, and none is put up.
+    beside_picture: bool = False
+
+    @functools.cached_property
+    def _runs(self) -> Runs:
+        return Runs(self.beside_picture)
+
+
+class VenvExecutor(_WithRuns):
     """Runs commands in a per-quest venv; no sandbox.
 
     Suitable for personal / trusted-topic use. For untrusted code, prefer
@@ -508,7 +522,8 @@ class VenvExecutor:
         # probes go through _run and are not runs of the code.
         if self.before_run is not None:
             await self.before_run()
-        return await self._run(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
+        with self._runs:
+            return await self._run(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
 
     async def _run(
         self,
@@ -1081,7 +1096,7 @@ def _who(user: str) -> str:
     return f"user {user} (not root)" if user else "the container's root user"
 
 
-class DockerExecutor:
+class DockerExecutor(_WithRuns):
     """Sandboxed executor — runs every command inside an ephemeral Docker
     container with the quest_root bind-mounted at /work.
 
@@ -1504,7 +1519,8 @@ class DockerExecutor:
         # probes go through _run and are not runs of the code.
         if self.before_run is not None:
             await self.before_run()
-        return await self._run(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
+        with self._runs:
+            return await self._run(cmd, cwd=cwd, timeout_s=timeout_s, env=env)
 
     async def _run(
         self,

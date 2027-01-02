@@ -162,6 +162,18 @@ async def test_a_step_of_several_nodes_is_done_again_from_its_first_node_of_the_
 
 
 @pytest.mark.asyncio
+async def test_a_paper_written_again_starts_before_its_first_draft_with_its_rounds_of_revision() -> None:
+    drafts = [("write",), ("claim_check",), ("write",), ("claim_check",), ("review",), ("write",), ("claim_check",), ("review",)]
+    graph = _Graph([("analyze",), ("evidence_gate",), *drafts, ("citation_check",)])
+    assert (await rerun_from.checkpoint_before(graph, {}, "writing"))["configurable"]["checkpoint_id"] == "2"
+    # A new experiment between two papers: the second paper's first draft. A person's notes start a pass of their own.
+    graph = _Graph([("evidence_gate",), *drafts, ("design",), ("execute",), ("evidence_gate",), *drafts])
+    assert (await rerun_from.checkpoint_before(graph, {}, "writing"))["configurable"]["checkpoint_id"] == "12"
+    graph = _Graph([("evidence_gate",), *drafts, ("human_feedback",), ("write",), ("claim_check",)])
+    assert (await rerun_from.checkpoint_before(graph, {}, "writing"))["configurable"]["checkpoint_id"] == "10"
+
+
+@pytest.mark.asyncio
 async def test_a_quest_waiting_at_the_review_is_written_again_from_the_writing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

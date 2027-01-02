@@ -473,6 +473,11 @@ def merge_parts(per_part: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
         for v in verdicts:
             if v["id"] not in best or rank[v["status"]] > rank[best[v["id"]]["status"]]:
                 best[v["id"]] = v
+    for rid, v in best.items():
+        # a check is a test of the code only when every part that found it says so
+        said = [x.get("no_test") for part in per_part for x in part if x["id"] == rid and x["status"] != MISSING]
+        if v.get("no_test") is False and any(x is not False for x in said):
+            best[rid] = {**{k: x for k, x in v.items() if k != "no_test"}, **({"no_test": True} if True in said else {})}
     return list(best.values())
 
 
@@ -511,7 +516,9 @@ def parse(reply: Any, reqs: list[dict[str, Any]], values: list[float] | None = N
                     "name": req.get("name", ""), "status": status, "file": _text(item.get("file"), 80),
                     "line": line if isinstance(line, int) and not isinstance(line, bool) else None,
                     "note": _pairs.scrub(_text(item.get("note")), values),
-                    "changes_result": _pairs._flag(item.get("changes_result"))})
+                    "changes_result": _pairs._flag(item.get("changes_result")),
+                    # of a check: whether its number comes out right whatever the code does (the reader's word, kept as said)
+                    **({"no_test": item["no_test"]} if req["kind"] == "check" and isinstance(item.get("no_test"), bool) else {})})
     return out or None
 
 
@@ -2142,7 +2149,10 @@ def flagged_checks(quest_root: Path, code_dir: Path, names: list[str]) -> dict[s
     contradiction in the plan is not a fault of the code. A finding concerns a check only when it names it
     (:func:`_names_check`); a likeness of words is not a match. A check whose OWN item (:func:`check_item`) a finding answers
     "implemented differently" and says it changes a result is named too, by the item and not by words, so a name cut short
-    in the item still finds its check. Reads the record only."""
+    in the item still finds its check. Left alone is a check whose own item the reader calls different while it says that
+    the number still comes out of the study's code (``no_test`` false: another case, another normalisation than the plan's):
+    it tests the code, and that it is computed differently is told as for every such requirement (:func:`write_note`).
+    Without that answer (a reading by an older FI) the check is flagged. Reads the record only."""
     if not names:
         return {}
     record = load(quest_root)
@@ -2158,6 +2168,8 @@ def flagged_checks(quest_root: Path, code_dir: Path, names: list[str]) -> dict[s
             continue
         text = _plain_text(v.get("text"))
         mine = by_item.get(_text(v.get("text"))) if v.get("kind") == "check" else None
+        if v.get("kind") == "check" and v.get("status") == DIFFERENT and v.get("no_test") is False:
+            continue
         if mine in names and v.get("status") == DIFFERENT and v.get("changes_result") is True:
             out.setdefault(mine, _plain_text(v.get("note")) or text)  # found by FI's own item, whatever the name's length
         for name in names:

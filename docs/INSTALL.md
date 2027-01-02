@@ -157,6 +157,7 @@ what is present on this machine:
 | tectonic | LaTeX engine fallback (no-admin) | `fi --install-tectonic` |
 | Marp CLI | `slides.html`, `slides.pdf` — **not** needed for `slides.pptx` | `npm install -g @marp-team/marp-cli`, or `fi --install-marp` for a standalone binary on hosts without npm |
 | LibreOffice | The visual check of `slides.pptx`: it exports the deck to PDF so the pages can be screenshotted. Without it the pptx is not checked; making the pptx never needs it | `winget install TheDocumentFoundation.LibreOffice` / `brew install --cask libreoffice` / `apt install libreoffice-impress` |
+| Blender 5 or newer | A picture of the thing studied at the start of the paper (only with `output.system_schematic: true`; also needs the `claude` command-line tool, as [a model you chose for the study](USAGE.md#outputsystem_schematic-a-picture-of-the-thing-studied)) | `winget install BlenderFoundation.Blender` / `brew install --cask blender` / [blender.org](https://www.blender.org/download/) |
 | Node.js | The VSCode extension build | `winget install OpenJS.NodeJS` / nvm |
 | Docker Desktop | `execution.sandbox: docker` | docker.com/products/docker-desktop |
 | Axon | Knowledge layer (literature search + cross-quest memory) | `pip install axon-rag` |

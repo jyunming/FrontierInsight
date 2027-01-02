@@ -208,6 +208,12 @@ async def _removed_step_waiting(saver: Any, run_config: dict[str, Any]) -> tuple
                  if key.startswith("branch:to:") and key.split(":", 2)[2] in _REMOVED_NODES), ("", ""))
 
 
+#: The steps that make or change the plan: the picture of the thing studied, which rests on the plan, is stopped before them.
+_MAKE_THE_PLAN = frozenset({"clarify", "literature", "pause_after_literature", "select_skills", "plan", "design"})
+#: The first steps after the plan is settled: the picture is started there (``AnalyzeStageMixin._start_picture``).
+_AFTER_THE_PLAN = frozenset({"implement_outline", "implement", "data_load"})
+
+
 class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, ImproveStageMixin, RunStageMixin, AnalyzeStageMixin, WriteStageMixin, ReviewStageMixin,
              RunChecksMixin, StaticChecksMixin, ResultChecksMixin, KeptRunMixin, AgentBuildMixin):
     """Owns one quest's research graph, executor, knowledge layer, and LLM client."""
@@ -278,6 +284,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
         # Every version of code/ that runs is a commit in code/'s history (core/code_project.py:CodeRuns).
         self._code_runs = _code_project.CodeRuns(self.quest_root, node=lambda: self._audit_node, log=self._log)
         self.executor.before_run = self._code_runs.before_run
+        self.executor.beside_picture = bool(config.output.system_schematic)  # a picture's render stands still beside a run
         if self.fleet > 1:
             # The quests of a fleet share the cores: each process of this quest starts its share of this quest's share
             # of threads (core/execution.py::threads_beside), the time estimate's timing included.
@@ -1027,6 +1034,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
                     # No more of the quest's code runs in this call: the values its tests compare with are written now.
                     await self._deliver_check_values(final_state if isinstance(final_state, dict) else {})
                     if self._step() is not None:
+                        await self._finish_picture()  # the next step is another start of FI: nothing goes on until then
                         await asyncio.to_thread(self._step_finish, final_state if isinstance(final_state, dict) else {},
                                                 data_paused)
             finally:
@@ -1037,6 +1045,7 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
                 # ``aclose()`` on None would raise AttributeError and mask
                 # the real error. Same logic for the proxy release —
                 # only release a handle we actually acquired.
+                await self._stop_picture()  # first: it asks through the clients closed here
                 await self._close_step_clients()
                 if self._client is not None:
                     await self._client.aclose()
@@ -2040,6 +2049,10 @@ class Engine(IdeasStageMixin, PlanStageMixin, DataStageMixin, CodeStageMixin, Im
             self._audit("node_started", node=name, iteration=state.get("iteration", 0), **({"resumed": True} if resumed else {}))
             self.__dict__["_chat_at_node_start"] = dict(self._last_chat)
             self._progress_stage(name)
+            if name in _MAKE_THE_PLAN:
+                await self._stop_picture()
+            elif name in _AFTER_THE_PLAN:
+                await self._start_picture(state, planned=True)
             try:
                 self._heal_frame(state)
             except Exception:  # noqa: BLE001 -- a repair of the frame's list must never stop a node

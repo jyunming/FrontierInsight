@@ -248,7 +248,7 @@ CHECKS: tuple[Check, ...] = (
           'the discussion, never stops.'),
     Check('second_version_judge', 'core.second_impl', 'judge_rows',
           'implement', 'model_judge', 'repair',
-          'Verdict on rows where the two versions differ (main_wrong / reference_wrong / card_ambiguous) within '
+          'Verdict on rows where the two versions differ (main_wrong / reference_wrong / done_by_caller / card_ambiguous) within '
           'MAX_ROUNDS.'),
     Check('headline_depends_on_functions', 'core.second_impl', 'dependence',
           'execute', 'measured', 'note',

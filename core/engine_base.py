@@ -95,7 +95,6 @@ from . import phased_isolation as _phased_isolation
 from . import disclosure as _disclosure
 from . import figure_claims as _figure_claims
 from . import setup_flow as _setup_flow
-from . import setup_schematic as _setup_schematic
 from . import paper_facts as _paper_facts
 from . import paper_values as _paper_values
 from . import run_facts as _run_facts
@@ -911,7 +910,9 @@ def _load_prompts() -> dict[str, string.Template]:
         "plan_figures",                     # ... and a figure the plan names only by file name, when FI writes the analysis
         "plan_answers",                     # ... and which result answers each quantity the topic asks for
         "plan_dependents",                  # ... and what a dependent variable that is no declared result is (adds checks only)
-        "setup_schematic", "setup_schematic_redraw", "setup_schematic_score",  # the studied system's schematic (opt-in)
+        "setup_schematic", "setup_schematic_again",  # the picture of the thing studied (opt-in): who draws it, and who reads it
+        "setup_schematic_read_picture", "setup_schematic_read_text", "setup_schematic_read_places", "setup_schematic_read_specialist",
+        "setup_schematic_read_sort", "setup_schematic_note",
         "json_reanswer",                    # a required check's reply could not be read: one short JSON re-answer
         "json_reanswer_part",               # ... when part of it could be read: only the unreadable keys are asked again
         "oracle_review",                    # a second model reads the plan's checks against known answers
@@ -6913,18 +6914,11 @@ def _figure_list_for_prompt(state: QuestState, *, root: Any = None) -> str:
     for setup in setups:
         if setup not in numbers:
             continue
-        if setup == _setup_schematic.FILE:
-            # the studied system's schematic (core/setup_schematic.py): FI's words from the plan, not the run's numbers
-            lines.append(f"- Figure {numbers[setup]}: figures/{setup} — a schematic of the studied system, drawn from the "
-                         "plan's description of it (its parts, what touches or feeds what, the values the plan sets). It is "
-                         "not a result: it draws no number of the run. Point to it where the paper introduces the system "
-                         "studied.")
-        else:
-            # FI's set-up figure (core/setup_flow.py): drawn from the plan, not from the run's numbers
-            lines.append(f"- Figure {numbers[setup]}: figures/{setup} — the study's set-up, drawn by FI from the frozen "
-                         "plan (the settings it varies and holds, its computation, the results it reports). "
-                         "It is not a result: it draws no number of the run. Point to it where the paper describes the "
-                         "method.")
+        # One wording for the chart (core/setup_flow.py) and for the picture of the thing studied that may take its place
+        # (core/setup_schematic.py): while the analysis writes, the picture is still being made.
+        lines.append(f"- Figure {numbers[setup]}: figures/{setup} — the study's set-up, drawn by FI from the frozen plan. It is "
+                     "not a result: it draws no number of the run. Point to it where the paper introduces what is studied and "
+                     "how.")
     for f in figs:
         c = credits.get(f)
         number = numbers.get(Path(str(f)).name)
@@ -7696,10 +7690,10 @@ def _figure_numbers(state: QuestState) -> dict[str, int]:
     """The number of each figure FI puts in the paper, fixed before the paper is written so the prose refers to the
     figures by FI's numbers (the writer is given them with the figure list): the figures the design planned, in the order
     planned, then the run's other figures in the order drawn, one per drawing (:func:`_figure_files_by_stem`). A figure
-    whose own record says it draws nothing has none: it shows the reader nothing. FI's set-up figures, when their records
-    say FI drew them for the plan as it stands (:func:`core.setup_flow.figures`: the studied system's schematic, then the
-    flow of how the study is set up), come first, from Figure 1: they are drawn at the start of the analysis, before any
-    figure is given a number, so the analysis names the figures by these same numbers.
+    whose own record says it draws nothing has none: it shows the reader nothing. FI's set-up figure, when its record
+    says FI drew it for the plan as it stands (:func:`core.setup_flow.figures`), is Figure 1: the chart of the set-up is
+    drawn at the start of the analysis, before any figure is given a number, and a picture of the thing studied that is
+    ready later takes its place, never a place of its own, so the analysis names the figures by these same numbers.
 
     Once FI has placed the figures in the paper it numbers them in the order they stand there
     (:func:`_number_figures_by_place`) and keeps those numbers (``.fi/figure_numbers.json``): every reader after that (the
@@ -7814,8 +7808,8 @@ def _place_figures(markdown: str, state: QuestState, *,
     and all, so no caption in the paper is the writer's. Each figure goes beside the text that first refers to it
     (:func:`_figure_insertion_line`): after the paragraphs that name it by its number or hold one of FI's marks of it. One
     the prose never refers to goes at the end of the results, before the discussion (else the conclusions, the
-    limitations, the source lists); FI's set-up figures always stand before the run's first figure, the schematic before
-    the flow (:func:`_setup_figures_first`). Figures that go to the same place stand there in number order. The write node then numbers the figures in
+    limitations, the source lists); FI's set-up figure always stands before the run's first figure
+    (:func:`_setup_figures_first`). Figures that go to the same place stand there in number order. The write node then numbers the figures in
     the order they stand (:func:`_number_figures_by_place`). Idempotent: placing the figures of a paper FI placed them in
     gives the same paper."""
     state = _rooted(state, root)
@@ -7884,15 +7878,14 @@ def _place_figures(markdown: str, state: QuestState, *,
 def _setup_figures_first(plan: list[tuple[Any, ...]], lines: list[str],
                          setups: list[tuple[int, str]]) -> list[tuple[Any, ...]]:
     """``plan`` (``(line, number, ...)`` per figure, :func:`_place_figures`) with FI's set-up figures (``setups``:
-    ``(number, stem)``, the schematic, then the flow) moved so they stand before the run's first figure, the schematic
-    before the flow. A set-up figure the prose names before the run's first figure stays beside that text; one it names
+    ``(number, stem)``, in number order) moved so they stand before the run's first figure, in that order. A set-up figure the prose names before the run's first figure stays beside that text; one it names
     later, or never, goes just before the run's first figure. The set-up figures introduce the study, so they open the
     paper's figures, and numbering by place (:func:`_number_figures_by_place`) keeps them Figure 1 (and 2)."""
     mine = {number for number, _stem in setups}
     others = [p[0] for p in plan if p[1] not in mine]
     bound = min(others) if others else None
     moved: dict[int, int] = {}
-    for number, stem in reversed(setups):  # the flow first, so the schematic is bound by where the flow stands
+    for number, stem in reversed(setups):  # the last first: each one before it is bound by where it stands
         at = next(p[0] for p in plan if p[1] == number)
         if bound is not None:
             if _figure_reference_end(lines, number, stem) is None:

@@ -994,7 +994,8 @@ class WriteStageMixin:
             )
             if getattr(self, "_code_runs", None) is not None:  # the clean check runs code/run.py itself, outside
                 await self._code_runs.before_run()  # the executor
-            result = await asyncio.to_thread(_code_project.verify, self.quest_root, run_timeout_s=limit)
+            result = await asyncio.to_thread(_code_project.verify, self.quest_root, run_timeout_s=limit,
+                                             beside_picture=bool(getattr(self.config.output, "system_schematic", False)))
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text(digest, encoding="utf-8")
             (self._log.info if result.get("ok") or result.get("status") == "not_finished" else self._log.warning)(
@@ -1006,8 +1007,14 @@ class WriteStageMixin:
         from . import setup_flow as _setup_flow  # FI's set-up figures (drawn at the analysis) into figures/; never raise
         from . import setup_schematic as _setup_schematic
 
+        # A study taken up again here starts the picture again, when it has no outcome or what it rests on has changed since, or
+        # takes an earlier one away when it is not asked for any more.
+        if (not getattr(self.config.output, "system_schematic", False) or not _setup_schematic.settled(self.quest_root)
+                or await self._picture_outdated(state)):
+            await self._start_picture(state)
+        await self._finish_picture()
         _setup_schematic.place_quietly(self.quest_root, self._log)
-        _setup_flow.place_quietly(self.quest_root, self._log)
+        _setup_flow.place_quietly(self.quest_root, self._log)  # the chart of the set-up, when no picture is shown
         # A search study whose trial record an earlier FI wrote (stored, or resumed after its run) gets which design each
         # row ran at now, from FI's record of the pass at the best design, before the tables, values and captions read it.
         _optimise.stamp_stored(self.quest_root, self._protocol_block(state), state.get("design"), self._log)
@@ -4329,7 +4336,7 @@ class WriteStageMixin:
         hold them again. No model call. Returns ``False`` only when the file could not be written."""
         root = self.quest_root
         moved = _supplement.moved(root)
-        parts: dict[str, str] = {_supplement.MORE: _supplement.more_tables(root)}
+        parts: dict[str, str] = {_supplement.SETUP: _supplement.setup_chart(root), _supplement.MORE: _supplement.more_tables(root)}
         try:
             parts[_supplement.SEARCH] = _best_report.supplement_text(root, self._search_block(state))
         except Exception as e:  # noqa: BLE001 -- the same text is in results/best_design.md

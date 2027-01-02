@@ -4,7 +4,8 @@ Every paper sends two of FI's own parts here, with or without a page limit and w
 (``Engine._supplement_always``): its tables of every setting (:data:`TABLES`; the paper keeps one sentence that points
 here, :func:`table_pointer`) when the block holds a table, and its Further reading (:data:`FURTHER_READING`; the
 References keep one line that says how many pages it lists and where, :func:`further_pointer`) when the text cites none
-of its pages. These are :data:`ALWAYS`. What moved is written, unchanged, to ``paper/supplement.md`` (:data:`FILE`),
+of its pages. These are :data:`ALWAYS`. The chart of the study's set-up is here too (:data:`SETUP`) when a picture of the
+thing studied is the paper's Figure 1 in its place. What moved is written, unchanged, to ``paper/supplement.md`` (:data:`FILE`),
 which ships with the paper.
 
 An older FI also moved its Limitations block here for a page limit (:data:`LIMITATIONS`), with the paper's own
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -38,17 +40,18 @@ SENTENCES = "moved_sentences"
 MORE = "more_tables"  # the tables of results the paper's body has no room for (core/asked_results.py ``MORE_FILE``)
 SEARCH = "search_record"  # the full record of a search for the best design (core/best_design_report.py ``supplement_text``)
 BOUNDS = "bounds"  # how each picked value and each "at least" and "at most" of the text was found (core/paper_values.py ``bounds_list``)
+SETUP = "setup_chart"  # the chart of the study's set-up, when a picture of the thing studied is the paper's Figure 1 in its place
 ORDER = (TABLES, LIMITATIONS, FURTHER_READING)
 #: The parts every paper sends here, with or without a page limit; the others move only for a page limit.
 ALWAYS = (TABLES, FURTHER_READING)
-_TITLES = {SEARCH: "The search for the best design in full", BOUNDS: "How each largest or smallest value was found", MORE: "More tables of the results", TABLES: "Results for every setting", LIMITATIONS: "Limitations", FURTHER_READING: "Further reading",
+_TITLES = {SETUP: "The set-up of the study", SEARCH: "The search for the best design in full", BOUNDS: "How each largest or smallest value was found", MORE: "More tables of the results", TABLES: "Results for every setting", LIMITATIONS: "Limitations", FURTHER_READING: "Further reading",
            SENTENCES: "Sentences moved for length"}
 #: How much of the text on each side of a moved sentence its record keeps, to find its place again (never past the
 #: paragraph it stood in).
 _ANCHOR = 60
 BLANK = chr(10) * 2
 #: What the supplement's first lines call each part.
-_WHY = {SEARCH: "the full record of its search for the best design", BOUNDS: "how each largest or smallest value of its text was found", MORE: "tables of results beyond the few its text shows", TABLES: "tables of every setting", FURTHER_READING: "Further reading", LIMITATIONS: "the Limitations in full",
+_WHY = {SETUP: "chart of the set-up", SEARCH: "full record of the search for the best design", BOUNDS: "account of how each largest or smallest value of its text was found", MORE: "tables of results beyond the few its text shows", TABLES: "tables of every setting", FURTHER_READING: "Further reading", LIMITATIONS: "the Limitations in full",
         SENTENCES: "some sentences of its text"}
 #: What the run log calls each part.
 NAMES = {TABLES: "tables of every setting", LIMITATIONS: "Limitations", FURTHER_READING: "Further reading"}
@@ -246,12 +249,25 @@ def sentences(quest_root: Path | str) -> list[dict[str, Any]]:
 
 
 def anything(quest_root: Path | str) -> bool:
-    """Whether the supplement holds anything: a part FI moved, sentences the page trim moved, further tables, or the full
-    record of a search for the best design."""
+    """Whether the supplement holds anything: a part FI moved, sentences the page trim moved, further tables, the full
+    record of a search for the best design, or the chart of the set-up."""
     from .optimise import BEST_PATH
 
     return (bool(read(quest_root)) or bool(sentences(quest_root)) or bool(more_tables(quest_root))
-            or (Path(quest_root) / BEST_PATH).is_file())
+            or (Path(quest_root) / BEST_PATH).is_file() or bool(setup_chart(quest_root)))
+
+
+def setup_chart(quest_root: Path | str) -> str:
+    """The chart of the study's set-up (core/setup_flow.py) with its caption (:data:`SETUP`), when a picture of the thing
+    studied is the paper's Figure 1 in its place; ``""`` otherwise. Its file is the copy :func:`write` puts beside the
+    supplement."""
+    from . import setup_flow as _flow
+
+    first = _flow.figures(quest_root)
+    chart = _flow.shown(quest_root)
+    if not chart or not first or first == [chart]:
+        return ""
+    return f"![The set-up of the study]({chart}){BLANK}{_flow.caption(quest_root)}"
 
 
 def more_tables(quest_root: Path | str) -> str:
@@ -349,16 +365,16 @@ def _listed(names: list[str]) -> str:
 
 
 def text(limit: int | None, parts: dict[str, str]) -> str:
-    """The supplement's Markdown: the further tables (:data:`MORE`), one section per moved part with text, in :data:`ORDER`,
+    """The supplement's Markdown: the chart of the set-up (:data:`SETUP`), the further tables (:data:`MORE`), one section per moved part with text, in :data:`ORDER`,
     then the moved sentences (:data:`SENTENCES`), the full record of a search (:data:`SEARCH`) and how the bounds of its text were judged (:data:`BOUNDS`); ``""`` with none. Its first lines say why each part is here: the tables of every setting and
     the Further reading are always kept here, the others moved for the page limit (``limit``: its pages, ``None``
     without one)."""
-    shown = [p for p in (MORE, *ORDER, SENTENCES, SEARCH, BOUNDS) if (parts.get(p) or "").strip()]
+    shown = [p for p in (SETUP, MORE, *ORDER, SENTENCES, SEARCH, BOUNDS) if (parts.get(p) or "").strip()]
     if not shown:
         return ""
     sections = [f"## {_TITLES[p]}\n\n{parts[p].strip()}\n" for p in shown]
-    always = [_WHY[p] for p in shown if p in (MORE, SEARCH, BOUNDS, *ALWAYS)]
-    for_limit = [_WHY[p] for p in shown if p not in (MORE, SEARCH, BOUNDS, *ALWAYS)]
+    always = [_WHY[p] for p in shown if p in (SETUP, MORE, SEARCH, BOUNDS, *ALWAYS)]
+    for_limit = [_WHY[p] for p in shown if p not in (SETUP, MORE, SEARCH, BOUNDS, *ALWAYS)]
     said = ["These parts of the paper are moved here unchanged."]
     if always:
         said.append(f"The paper keeps its {_listed(always)} here, out of its main text.")
@@ -370,9 +386,17 @@ def text(limit: int | None, parts: dict[str, str]) -> str:
 
 
 def write(quest_root: Path | str, limit: int | None, parts: dict[str, str]) -> bool:
-    """Write :data:`FILE` from ``parts`` (or remove it when none has text); a file that already says exactly this is
-    left as it is. Returns whether a file is there."""
+    """Write :data:`FILE` from ``parts`` (or remove it when none has text), with the chart of the set-up it shows beside it;
+    a file that already says exactly this is left as it is. Returns whether a file is there."""
+    from . import setup_flow as _flow
+
     path = Path(quest_root) / FILE
+    chart = path.parent / _flow.FILE
+    if (parts.get(SETUP) or "").strip():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(quest_root) / ".fi" / _flow.FILE, chart)
+    else:
+        chart.unlink(missing_ok=True)
     body = text(limit, parts)
     if not body:
         path.unlink(missing_ok=True)

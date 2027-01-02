@@ -2352,3 +2352,123 @@ def test_an_object_or_a_function_is_not_a_result_to_compare() -> None:
     assert v["status"] == si.UNCONFIRMED and "curve (an object of type Curve)" in v["why"]
     v = si.judge_rows([{"main": part, "ref": {"d": {"y": 3.0, "curve": {"r": "Curve"}}}}], one, si.REL)
     assert v["status"] == si.DISAGREE, "a number that differs is still found"
+
+
+# --- a part of the description the calling code does ----------------------------------------------------------------------
+
+FLOOR_PROTO_DOES = "Ea = -R times the slope of ln k against 1/T, and never below 1000 J/mol"
+CALLER = """from pkg.model import activation_energy as ea
+
+LOWEST = 1000.0
+UNUSED = 7
+
+def run_trial(cell, trial_id, seed):
+    value = ea(cell["slope"])
+    value = max(value, LOWEST)
+    return {"ea": value}
+"""
+CALLER_LINE = 5  # under the line that names the file: ``value = max(value, LOWEST)``
+FLOORED_REF = "def activation_energy(slope):\n    R = 8.314\n    return max(-R * slope, 1000.0)\n"
+
+
+def _floored(tmp_path, caller=CALLER):
+    proto = protocol()
+    proto["model"]["steps"][0]["does"] = FLOOR_PROTO_DOES
+    proto["model"]["steps"][0]["example"]["inputs"]["slope"] = -50.0
+    root = make_quest(tmp_path)
+    (root / "code" / "simulate.py").write_text(caller, encoding="utf-8")
+    return root, proto
+
+
+def by_caller(line: object) -> str:
+    return json.dumps({"verdict": "done_by_caller", "reason": "the lower limit is applied outside", "line": line})
+
+
+def test_a_part_the_calling_code_does_is_no_fault_of_the_function(tmp_path):
+    """A stored study ended on this: the function's docstring and its caller's next step held the limit the description
+    names, and the judge, shown the function alone, called it missing."""
+    root, proto = _floored(tmp_path)
+    fake = Fake(write=[fenced(FLOORED_REF), fenced(GOOD_REF)], adjudicate=[by_caller(CALLER_LINE)])
+    rec = asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_by_writer=True).run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "agree" and rec["calls"] == 3 and "the lower limit is applied outside" in e["why"]
+    assert e["done_by_caller"]["line"] == "value = max(value, LOWEST)"
+    assert f"[{CALLER_LINE}]     value = max(value, LOWEST)" in fake.prompts[1][1] and "simulate.py, lines" in fake.prompts[1][1]
+    rewrite = fake.prompts[2][1]
+    assert "returns the value before that part" in rewrite and "max(value" not in rewrite, "no code of the study's"
+    # Nothing is asked again while the line stands; when it goes, both are compared again from the description.
+    rec = asyncio.run(build(root, Fake(), [spec_for(proto)], proto, repair_by_writer=True).run_all())
+    assert rec["functions"]["activation_energy"]["status"] == "agree"
+    (root / "code" / "simulate.py").write_text(CALLER.replace("    value = max(value, LOWEST)\n", ""), encoding="utf-8")
+    fake = Fake(write=[fenced(FLOORED_REF)], adjudicate=[verdict("main_wrong", "the lower limit is missing")])
+    sent = []
+
+    async def told(name, problem, cases):
+        sent.append(problem)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_by_writer=True, repair_main=told).run_all())
+    assert "the lower limit is missing" in sent[0], "the same function without the caller's line is a fault"
+
+
+@pytest.mark.parametrize("line", [99, 0, None, "", "value = max(value, LOWEST)", 1, 4])
+def test_a_line_that_is_not_one_of_the_calling_code_settles_nothing(tmp_path, line):
+    root, proto = _floored(tmp_path, CALLER.replace("    value = max(value, LOWEST)", "    # the floor is applied by the caller"))
+    fake = Fake(write=[fenced(FLOORED_REF)], adjudicate=[by_caller(line)])
+    rec = asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_by_writer=True).run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unresolved" and e["adjudication"]["verdict"] == "card_ambiguous" and "done_by_caller" not in e
+
+
+@pytest.mark.parametrize("change", [("LOWEST = 1000.0", "LOWEST = 0.0"),
+                                    ("    return {", "    other = ea(cell['slope'])\n    return {")])
+def test_the_calling_code_changed_anywhere_near_a_use_is_read_again(tmp_path, change):
+    """The line that applies the limit still stands, but the limit's value or a new use makes what was read there untrue."""
+    root, proto = _floored(tmp_path)
+    fake = Fake(write=[fenced(FLOORED_REF), fenced(GOOD_REF)], adjudicate=[by_caller(CALLER_LINE)])
+    asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_by_writer=True).run_all())
+    (root / "code" / "simulate.py").write_text("# moved down a line\n" + CALLER, encoding="utf-8")
+    asyncio.run(build(root, Fake(), [spec_for(proto)], proto, repair_by_writer=True).run_all())
+    (root / "code" / "simulate.py").write_text(CALLER.replace(*change), encoding="utf-8")
+    fake = Fake(write=[fenced(FLOORED_REF)], adjudicate=[verdict("main_wrong", "the limit is not applied")])
+    rec = asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_by_writer=True,
+                            writer_can_repair=lambda _n: False).run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["found_wrong"] is True and "done_by_caller" not in e
+
+
+def test_a_part_done_by_the_caller_is_not_accepted_when_a_use_was_not_shown():
+    reply = by_caller(2)
+    assert si.parse_verdict(reply, "# a.py\nx = max(f(1), 2)")[0] == "done_by_caller"
+    assert si.parse_verdict(reply, f"# a.py\nx = max(f(1), 2)\n\n# (1 {si.NOT_SHOWN})")[0] == "card_ambiguous"
+
+
+def test_the_calling_code_shown_is_every_use_outside_the_function_and_no_test(tmp_path):
+    root, _proto = _floored(tmp_path)
+    (root / "code" / "pkg" / "tests").mkdir()
+    (root / "code" / "pkg" / "tests" / "test_model.py").write_text("activation_energy(1)\n", encoding="utf-8")
+    (root / "code" / "test_x.py").write_text("activation_energy(2)\n", encoding="utf-8")
+    (root / "code" / "experiment.py").write_text("import pkg.model as m\nrows = list(map(m.activation_energy, [3.0]))\n", encoding="utf-8")
+    shown = si.callers_text(root, "activation_energy")
+    assert "LOWEST = 1000.0" in shown and "UNUSED" not in shown
+    assert "ea(cell" in shown and "map(m.activation_energy" in shown and "def activation_energy" not in shown
+    assert "activation_energy(1)" not in shown and "activation_energy(2)" not in shown
+    assert si.callers_text(root, "nothing_uses_it") == ""
+    (root / "code" / "experiment.py").write_text("".join(
+        f"def f{i}():\n    return m.activation_energy({i})\n" + "#\n" * 40 for i in range(12)), encoding="utf-8")
+    assert "more place(s) that use it are not shown" in si.callers_text(root, "activation_energy")
+
+
+def test_a_function_found_wrong_with_no_round_left_to_repair_it_is_written_down(tmp_path):
+    root = make_quest(tmp_path, MUTANT_MAIN)
+    proto = protocol()
+    fake = Fake(write=[fenced(GOOD_REF)], adjudicate=[verdict("main_wrong", "the sign of the slope is lost")])
+    rec = asyncio.run(build(root, fake, [spec_for(proto)], proto, repair_by_writer=True,
+                            writer_can_repair=lambda name: name != "activation_energy").run_all())
+    e = rec["functions"]["activation_energy"]
+    assert e["status"] == "unresolved" and e["found_wrong"] is True
+    assert "the study's own version is the wrong one: the sign of the slope is lost." in e["limitation"]
+    from core import paper_facts
+
+    assert "says the study's own version is the wrong one" in paper_facts.second_version_text(root, "activation_energy")
